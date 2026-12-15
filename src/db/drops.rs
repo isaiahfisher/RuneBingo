@@ -63,12 +63,27 @@ mod tests {
     use crate::runescape::events::{DropKind, ITEM_DROP_TYPE};
     use chrono::{DateTime, Utc};
 
+    async fn test_bingo(pool: &PgPool) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO pvm_bingo.bingos (name, guild_id, starts_at, ends_at)
+             VALUES ('Test Bingo', 1, '2026-12-01T00:00:00Z', '2026-12-08T00:00:00Z')
+             ON CONFLICT (guild_id, (LOWER(name))) DO UPDATE SET name = pvm_bingo.bingos.name
+             RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
     async fn participant(pool: &PgPool, discord_id: i64) -> i64 {
+        let bingo_id = test_bingo(pool).await;
+
         sqlx::query_scalar(
             "INSERT INTO pvm_bingo.bingo_participants (discord_id, bingo_id)
-             VALUES ($1, 1) RETURNING id",
+             VALUES ($1, $2) RETURNING id",
         )
         .bind(discord_id)
+        .bind(bingo_id)
         .fetch_one(pool)
         .await
         .unwrap()
