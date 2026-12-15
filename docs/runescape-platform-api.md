@@ -81,6 +81,20 @@ Errors are always JSON, for example HTTP 404 with `{"error":"PLAYER_NOT_FOUND"}`
 
 The `apps.runescape.com/runemetrics/...` endpoints were scheduled to go offline on 2026-11-10. Do not build against them. The migration guide is at https://developer.runescape.com/platform/modules/adventurers-log/migrating-from-runemetrics.html.
 
+## Observed drop event text (from real responses, 2026-12-15)
+
+- `text` is the reliable field. All three drop-like types use "I found {item}" with an article in front of the item: "a", "an", "some" or "the". `rs_plog_item_found_nowhere` adds a trailing full stop, and so did one `rs_plog_item_found` ("I found the Sceptre of the Gods.").
+- Some items are phrased as "a pair of {item}", for example "a pair of fleeting boots" for the item Fleeting boots. Strip "pair of" as well as the article.
+- `details` wording differs by type and is not parsed by the bot. Seen so far:
+  - `rs_plog_item_drop`: "After killing a {npc}, it dropped {item}." The NPC may be a minion rather than the boss and may include a comma or a suffix such as "(subdued)".
+  - `rs_plog_item_found`: "After defeating the {boss}, I found {item}", "After surviving {boss}'s lair, I found {item}" and "While plundering the Pyramids, I looted {item}.".
+  - `rs_plog_item_found_nowhere`: identical to `text`.
+- A drop shares its timestamp with the kill-count event for the same batch. Kill-count `text` can say "many" instead of a number, and can contain a double space.
+- No quantities and no repeated items have been observed. How multiple identical drops in one batch appear is still unknown.
+- `rs_plog_finished_trail` is the exception to "`text` is reliable": `text` is generic ("Elite treasure trail completed.") and the reward is only in `details`: "I have completed an elite treasure trail. I got a dragon mask out of it." Seen for elite and hard trails.
+- Repeats of the same item arrive as separate events with different timestamps, seconds to about a minute apart (three crystal triskelion fragments, two dragon masks one second apart). A count has not been seen.
+- Item and event verbs in `details` vary ("I found", "I looted", "I won", "I got"), another reason the bot reads `text` where it can.
+
 ## Unclear or untested
 
 - The migration guide says Adventurer's Log privacy options are not enforced by the new API, while the Player Events page says hidden players return `PLAYER_NOT_FOUND`. Test against a real account.

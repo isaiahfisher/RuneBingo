@@ -1,3 +1,5 @@
+pub mod events;
+
 use anyhow::{Context, Result};
 
 /// The `User-Agent` sent with every RuneScape Platform API request.
