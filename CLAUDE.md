@@ -14,7 +14,8 @@ Discord bot, written in Rust, for managing RuneScape 3 PvM bingo events. It talk
 - `src/config.rs`: environment variable loading.
 - `src/state.rs`: shared `Data` struct (DB pool and `reqwest::Client`) passed to every command.
 - `src/commands/`: slash commands.
-- `src/runescape/`: Platform API client.
+- `src/runescape/`: Platform API client. It builds its own `reqwest::Client` with the project `User-Agent` set; never create a separate client for RuneScape requests.
+- `docs/runescape-platform-api.md`: notes on the Platform API (endpoints, limits, caveats). Read it before writing API code.
 - `src/db/`: query functions.
 - `migrations/`: sqlx SQL migrations.
 

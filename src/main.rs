@@ -23,7 +23,7 @@ async fn main() -> Result<()> {
     let config = Config::from_env()?;
     let pool = db::connect(&config.database_url).await?;
     db::migrate(&pool).await?;
-    let http = reqwest::Client::new();
+    let runescape = RunescapeClient::new()?;
     let dev_guild_id = config.dev_guild_id;
 
     let framework = poise::Framework::builder()
@@ -37,7 +37,7 @@ async fn main() -> Result<()> {
                 commands::register(ctx, &framework.options().commands, dev_guild_id).await?;
                 Ok(Data {
                     db: pool,
-                    runescape: RunescapeClient::new(http),
+                    runescape,
                 })
             })
         })
