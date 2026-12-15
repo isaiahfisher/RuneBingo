@@ -41,6 +41,7 @@ Base URL: `https://secure.runescape.com/m=adventurers-log/`. Main RuneScape only
 Errors are always JSON, for example HTTP 404 with `{"error":"PLAYER_NOT_FOUND"}`:
 
 - `PLAYER_NOT_FOUND`: the player does not exist or is hidden from public view.
+  Confirmed live on 2026-12-15: a nonexistent name returns HTTP 404 with exactly this JSON body. The bot treats only that body as "player not found", so a 404 from a wrong URL is still reported as an error.
 - `PLAYER_NOT_MEMBER`: no longer returned since 2026-11-06.
 - `NO_DATA_TYPES_SPECIFIED`: Player Data was called without any `include*` flag.
 - `INTERNAL_ERROR`: server error.
