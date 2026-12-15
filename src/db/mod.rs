@@ -1,3 +1,6 @@
+pub mod drops;
+pub mod items;
+
 use anyhow::{Context, Result};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 
