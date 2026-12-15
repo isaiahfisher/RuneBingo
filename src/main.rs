@@ -34,20 +34,7 @@ async fn main() -> Result<()> {
         .setup(move |ctx, ready, framework| {
             Box::pin(async move {
                 tracing::info!("logged in as {}", ready.user.name);
-                match dev_guild_id {
-                    Some(guild_id) => {
-                        poise::builtins::register_in_guild(
-                            ctx,
-                            &framework.options().commands,
-                            guild_id,
-                        )
-                        .await?;
-                    }
-                    None => {
-                        poise::builtins::register_globally(ctx, &framework.options().commands)
-                            .await?;
-                    }
-                }
+                commands::register(ctx, &framework.options().commands, dev_guild_id).await?;
                 Ok(Data {
                     db: pool,
                     runescape: RunescapeClient::new(http),
