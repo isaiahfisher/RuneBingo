@@ -86,4 +86,57 @@ mod tests {
         assert!(get_or_create(&pool, "").await.is_err());
         assert!(get_or_create(&pool, " . ").await.is_err());
     }
+
+    async fn set_emoji_id(
+        pool: &PgPool,
+        id: i64,
+        emoji_id: Option<i64>,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE pvm_bingo.items SET emoji_id = $1 WHERE id = $2")
+            .bind(emoji_id)
+            .bind(id)
+            .execute(pool)
+            .await
+            .map(|_| ())
+    }
+
+    async fn stored_emoji_id(pool: &PgPool, id: i64) -> Option<i64> {
+        sqlx::query_scalar("SELECT emoji_id FROM pvm_bingo.items WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn a_new_item_has_no_emoji(pool: PgPool) {
+        let id = get_or_create(&pool, "Glacor core").await.unwrap();
+
+        assert_eq!(stored_emoji_id(&pool, id).await, None);
+    }
+
+    #[sqlx::test]
+    async fn seeing_an_item_again_keeps_its_emoji_id(pool: PgPool) {
+        let id = get_or_create(&pool, "Glacor core").await.unwrap();
+        set_emoji_id(&pool, id, Some(1_234_567_890_123_456_789))
+            .await
+            .unwrap();
+
+        get_or_create(&pool, "a glacor core").await.unwrap();
+
+        assert_eq!(
+            stored_emoji_id(&pool, id).await,
+            Some(1_234_567_890_123_456_789)
+        );
+    }
+
+    #[sqlx::test]
+    async fn only_positive_emoji_ids_are_accepted(pool: PgPool) {
+        let id = get_or_create(&pool, "Glacor core").await.unwrap();
+
+        assert!(set_emoji_id(&pool, id, Some(1)).await.is_ok());
+        assert!(set_emoji_id(&pool, id, None).await.is_ok());
+        assert!(set_emoji_id(&pool, id, Some(0)).await.is_err());
+        assert!(set_emoji_id(&pool, id, Some(-5)).await.is_err());
+    }
 }
