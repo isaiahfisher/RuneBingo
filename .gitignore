@@ -28,3 +28,8 @@ CLAUDE.local.md
 
 # Local environment and secrets
 .env
+
+
+# Added by cargo
+
+/target

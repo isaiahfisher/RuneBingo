@@ -30,4 +30,7 @@ Discord bot, written in Rust, for managing RuneScape 3 PvM bingo events. It talk
 - Secrets live in `.env`, which is git-ignored. Keep `.env.example` up to date.
 - Slash commands register per-guild in development (via a dev guild id env var) and globally in production.
 - Discord IDs are stored as `bigint`.
+- The database is `rune_bingo`. Each content type gets its own Postgres schema; PvM bingo tables live in `pvm_bingo` and must be schema-qualified (`pvm_bingo.bingo_participants`). Add a new schema, not new tables in `public`, if other content types are added later.
+- Migrations run automatically at bot startup and are embedded with `sqlx::migrate!`.
+- Postgres is published on `127.0.0.1:${POSTGRES_PORT}` (default 5434) because 5432/5433 are commonly taken by other local projects.
 - The bingo event data model is not designed yet. Don't add tables beyond `bingo_participants` without discussing it first.

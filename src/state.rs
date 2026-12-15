@@ -1,0 +1,18 @@
+use sqlx::PgPool;
+
+use crate::runescape::RunescapeClient;
+
+/// Shared application state handed to every command through `ctx.data()`.
+///
+/// Both fields are cheap to clone because they wrap an internal `Arc`, so commands
+/// can borrow them freely without any extra locking.
+pub struct Data {
+    pub db: PgPool,
+    pub runescape: RunescapeClient,
+}
+
+/// Error type returned by every command. `anyhow::Error` lets `?` convert almost any error.
+pub type Error = anyhow::Error;
+
+/// The poise command context, specialised to this bot's `Data` and `Error` types.
+pub type Context<'a> = poise::Context<'a, Data, Error>;
