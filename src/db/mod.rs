@@ -1,3 +1,4 @@
+pub mod bingos;
 pub mod drops;
 pub mod items;
 
