@@ -1,0 +1,33 @@
+# RuneBingo
+
+Discord bot, written in Rust, for managing RuneScape 3 PvM bingo events. It talks to the RS3 Platform API (https://developer.runescape.com/platform/).
+
+## Tech stack
+- Discord: `serenity` (gateway and HTTP) with `poise` (slash-command framework).
+- Runtime: `tokio` with the `full` feature set.
+- HTTP and JSON: `reqwest` (json feature), `serde`, `serde_json`.
+- Database: PostgreSQL in Docker (`docker-compose.yml`), accessed through `sqlx` with SQL migrations in `migrations/`.
+- Support crates: `dotenvy`, `tracing`, `tracing-subscriber`, `anyhow`.
+
+## Layout
+- `src/main.rs`: startup, config, DB connection, migrations, bot launch.
+- `src/config.rs`: environment variable loading.
+- `src/state.rs`: shared `Data` struct (DB pool and `reqwest::Client`) passed to every command.
+- `src/commands/`: slash commands.
+- `src/runescape/`: Platform API client.
+- `src/db/`: query functions.
+- `migrations/`: sqlx SQL migrations.
+
+## Commands
+- `docker compose up -d`: start Postgres.
+- `cargo build`, `cargo run`, `cargo test`.
+- `cargo clippy` and `cargo fmt`: run before finishing a change.
+- `sqlx migrate add <name>`: create a migration.
+
+## Conventions
+- Comments: docblocks (`///`) on structs, enums, traits and functions only. No inline, block or section comments, TODOs or "why" notes. Docblocks must say something the signature doesn't.
+- Return `anyhow::Result` in application code. Avoid `unwrap()` and `expect()` outside tests and startup.
+- Secrets live in `.env`, which is git-ignored. Keep `.env.example` up to date.
+- Slash commands register per-guild in development (via a dev guild id env var) and globally in production.
+- Discord IDs are stored as `bigint`.
+- The bingo event data model is not designed yet. Don't add tables beyond `bingo_participants` without discussing it first.
