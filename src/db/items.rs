@@ -32,6 +32,47 @@ pub async fn get_or_create(pool: &PgPool, raw_name: &str) -> Result<i64> {
     .with_context(|| format!("failed to get or create item {name:?}"))
 }
 
+/// An item as stored in the database.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Item {
+    pub id: i64,
+    pub name: String,
+}
+
+/// Returns one page of items whose names contain `search`, ordered alphabetically.
+///
+/// Matching ignores case, and an empty `search` lists every item. Use [`count_matching`] with
+/// the same `search` to work out how many pages there are.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn search(pool: &PgPool, search: &str, limit: i64, offset: i64) -> Result<Vec<Item>> {
+    sqlx::query_as::<_, Item>(
+        "SELECT id, name FROM pvm_bingo.items
+         WHERE name ILIKE $1
+         ORDER BY LOWER(name), id
+         LIMIT $2 OFFSET $3",
+    )
+    .bind(super::contains_pattern(search))
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+    .with_context(|| format!("failed to search items for {search:?}"))
+}
+
+/// Counts the items whose names contain `search`, ignoring case.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn count_matching(pool: &PgPool, search: &str) -> Result<i64> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM pvm_bingo.items WHERE name ILIKE $1")
+        .bind(super::contains_pattern(search))
+        .fetch_one(pool)
+        .await
+        .with_context(|| format!("failed to count items for {search:?}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +179,61 @@ mod tests {
         assert!(set_emoji_id(&pool, id, None).await.is_ok());
         assert!(set_emoji_id(&pool, id, Some(0)).await.is_err());
         assert!(set_emoji_id(&pool, id, Some(-5)).await.is_err());
+    }
+    async fn seed(pool: &PgPool, names: &[&str]) {
+        for name in names {
+            get_or_create(pool, name).await.unwrap();
+        }
+    }
+
+    fn names(items: &[Item]) -> Vec<&str> {
+        items.iter().map(|item| item.name.as_str()).collect()
+    }
+
+    #[sqlx::test]
+    async fn search_matches_substrings_ignoring_case_in_alphabetical_order(pool: PgPool) {
+        seed(
+            &pool,
+            &["Zamorak hilt", "Bandos hilt", "Armadyl hilt", "Glacor core"],
+        )
+        .await;
+
+        let found = search(&pool, "HILT", 25, 0).await.unwrap();
+
+        assert_eq!(
+            names(&found),
+            ["Armadyl hilt", "Bandos hilt", "Zamorak hilt"]
+        );
+        assert_eq!(count_matching(&pool, "hilt").await.unwrap(), 3);
+    }
+
+    #[sqlx::test]
+    async fn an_empty_search_lists_everything(pool: PgPool) {
+        seed(&pool, &["Bandos hilt", "Glacor core"]).await;
+
+        assert_eq!(search(&pool, "", 25, 0).await.unwrap().len(), 2);
+        assert_eq!(count_matching(&pool, "").await.unwrap(), 2);
+    }
+
+    #[sqlx::test]
+    async fn search_pages_with_limit_and_offset(pool: PgPool) {
+        seed(&pool, &["Item a", "Item b", "Item c", "Item d", "Item e"]).await;
+
+        let first = search(&pool, "item", 2, 0).await.unwrap();
+        let second = search(&pool, "item", 2, 2).await.unwrap();
+        let last = search(&pool, "item", 2, 4).await.unwrap();
+
+        assert_eq!(names(&first), ["Item a", "Item b"]);
+        assert_eq!(names(&second), ["Item c", "Item d"]);
+        assert_eq!(names(&last), ["Item e"]);
+    }
+
+    #[sqlx::test]
+    async fn typed_wildcards_are_searched_literally(pool: PgPool) {
+        seed(&pool, &["Plain item", "100% item"]).await;
+
+        let found = search(&pool, "%", 25, 0).await.unwrap();
+
+        assert_eq!(names(&found), ["100% item"]);
     }
 }

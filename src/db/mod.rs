@@ -1,5 +1,6 @@
 pub mod bingos;
 pub mod drops;
+pub mod item_sets;
 pub mod items;
 
 #[cfg(test)]
@@ -7,6 +8,23 @@ mod schema_tests;
 
 use anyhow::{Context, Result};
 use sqlx::{PgPool, postgres::PgPoolOptions};
+
+/// Turns user-typed search text into a `LIKE` pattern that matches names containing it.
+///
+/// `%`, `_` and the backslash escape character are escaped first, so typing `100%` searches for
+/// those characters and does not act as a wildcard. An empty search matches every name.
+pub(crate) fn contains_pattern(search: &str) -> String {
+    let mut pattern = String::with_capacity(search.len() + 2);
+    pattern.push('%');
+    for character in search.trim().chars() {
+        if matches!(character, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push('%');
+    pattern
+}
 
 /// Opens a Postgres connection pool for the given database URL.
 ///
@@ -32,4 +50,23 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
         .run(pool)
         .await
         .context("failed to run database migrations")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contains_pattern;
+
+    #[test]
+    fn wraps_the_search_in_wildcards() {
+        assert_eq!(contains_pattern("hilt"), "%hilt%");
+        assert_eq!(contains_pattern("  hilt  "), "%hilt%");
+        assert_eq!(contains_pattern(""), "%%");
+    }
+
+    #[test]
+    fn escapes_like_wildcards_typed_by_the_user() {
+        assert_eq!(contains_pattern("100%"), "%100\\%%");
+        assert_eq!(contains_pattern("a_b"), "%a\\_b%");
+        assert_eq!(contains_pattern("a\\b"), "%a\\\\b%");
+    }
 }
