@@ -1,9 +1,121 @@
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use poise::serenity_prelude as serenity;
+use serenity::{AutocompleteChoice, CreateAutocompleteResponse, CreateEmbed, CreateEmbedFooter};
 
-use crate::db::bingos::{self, CreateOutcome, NewBingo};
+use crate::commands::pagination::{PageView, page_count, paged_reply};
+use crate::db::bingos::{self, Bingo, BingoStats, CreateOutcome, NewBingo};
+use crate::db::status::Status;
 use crate::state::{Context, Error};
 
 const MAX_NAME_CHARS: usize = 100;
+const BINGOS_PER_PAGE: i64 = 10;
+const AUTOCOMPLETE_LIMIT: i64 = 25;
+
+/// The statuses a user can filter `/bingo list` by.
+#[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
+pub enum StatusChoice {
+    Running,
+    Upcoming,
+    Ended,
+}
+
+impl From<StatusChoice> for Status {
+    fn from(choice: StatusChoice) -> Self {
+        match choice {
+            StatusChoice::Running => Status::Running,
+            StatusChoice::Upcoming => Status::Upcoming,
+            StatusChoice::Ended => Status::Ended,
+        }
+    }
+}
+
+/// The word shown for a status.
+fn status_label(status: Status) -> &'static str {
+    match status {
+        Status::Running => "Running",
+        Status::Upcoming => "Upcoming",
+        Status::Ended => "Ended",
+    }
+}
+
+/// One line of the bingo list: name, status, start and end dates, and board size.
+///
+/// Dates are Discord timestamps, which each reader sees in their own timezone.
+fn bingo_line(bingo: &Bingo, now: DateTime<Utc>) -> String {
+    format!(
+        "**{}** · {} · <t:{}:d> to <t:{}:d> · {}x{}",
+        bingo.name,
+        status_label(bingo.status_at(now)),
+        bingo.starts_at.timestamp(),
+        bingo.ends_at.timestamp(),
+        bingo.board_rows,
+        bingo.board_columns,
+    )
+}
+
+/// The embed `/bingo info` shows for one bingo.
+fn info_embed(bingo: &Bingo, stats: &BingoStats, now: DateTime<Utc>) -> CreateEmbed {
+    let cells = i64::from(bingo.board_rows) * i64::from(bingo.board_columns);
+    let players = if stats.participants == 1 {
+        "player"
+    } else {
+        "players"
+    };
+
+    CreateEmbed::new()
+        .title(&bingo.name)
+        .description(format!(
+            "**{}**\nStarts <t:{}:F>\nEnds <t:{}:F>",
+            status_label(bingo.status_at(now)),
+            bingo.starts_at.timestamp(),
+            bingo.ends_at.timestamp(),
+        ))
+        .field(
+            "Board",
+            format!(
+                "{} rows x {} columns ({cells} cells)",
+                bingo.board_rows, bingo.board_columns
+            ),
+            false,
+        )
+        .field(
+            "Players",
+            format!(
+                "{} {players}, {} with a RuneScape name",
+                stats.participants, stats.linked_players
+            ),
+            false,
+        )
+        .field("Teams", stats.teams.to_string(), true)
+        .field("Tiles", format!("{} of {cells} filled", stats.tiles), true)
+}
+
+/// The guild the command ran in, as the signed integer the database stores.
+fn guild_id_of(ctx: Context<'_>) -> Result<i64, Error> {
+    let guild_id = ctx
+        .guild_id()
+        .ok_or_else(|| anyhow::anyhow!("command ran outside a guild"))?;
+    Ok(i64::try_from(guild_id.get())?)
+}
+
+/// Suggests the names of this server's bingos that contain what the user has typed so far.
+async fn autocomplete_bingo_name(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
+    let Ok(guild_id) = guild_id_of(ctx) else {
+        return CreateAutocompleteResponse::new();
+    };
+
+    let names =
+        match bingos::names_matching(&ctx.data().db, guild_id, partial, AUTOCOMPLETE_LIMIT).await {
+            Ok(names) => names,
+            Err(error) => {
+                tracing::warn!(%error, "bingo name autocomplete failed");
+                Vec::new()
+            }
+        };
+
+    CreateAutocompleteResponse::new()
+        .set_choices(names.into_iter().map(AutocompleteChoice::from).collect())
+}
 
 /// Parses a `YYYY-MM-DD` date as midnight UTC, which is RuneScape's daily reset.
 ///
@@ -64,7 +176,12 @@ fn build_new_bingo(
 }
 
 /// Manage bingos on this server.
-#[poise::command(slash_command, guild_only, subcommands("create"), subcommand_required)]
+#[poise::command(
+    slash_command,
+    guild_only,
+    subcommands("create", "list", "info"),
+    subcommand_required
+)]
 pub async fn bingo(_ctx: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
@@ -86,10 +203,7 @@ pub async fn create(
     #[min = 1]
     columns: i32,
 ) -> Result<(), Error> {
-    let guild_id = ctx
-        .guild_id()
-        .ok_or_else(|| anyhow::anyhow!("create ran outside a guild"))?;
-    let guild_id = i64::try_from(guild_id.get())?;
+    let guild_id = guild_id_of(ctx)?;
 
     let new = match build_new_bingo(guild_id, &name, &start, &end, rows, columns, Utc::now()) {
         Ok(new) => new,
@@ -129,6 +243,97 @@ pub async fn create(
         }
     }
 
+    Ok(())
+}
+
+/// Lists this server's bingos, ten to a page.
+///
+/// Running bingos come first, then upcoming ones with the soonest first, then ended ones with the
+/// most recent first. The reply is private to the person who ran the command.
+#[poise::command(slash_command, guild_only)]
+pub async fn list(
+    ctx: Context<'_>,
+    #[description = "Only show bingos with this status"] status: Option<StatusChoice>,
+) -> Result<(), Error> {
+    let pool = &ctx.data().db;
+    let guild_id = guild_id_of(ctx)?;
+    let status = status.map(Status::from);
+
+    if bingos::count_for_guild(pool, guild_id, status, Utc::now()).await? == 0 {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("This server has no bingos to show.")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
+
+    paged_reply(ctx, move |page| async move {
+        let now = Utc::now();
+        let total = bingos::count_for_guild(pool, guild_id, status, now).await?;
+        let total_pages = page_count(total, BINGOS_PER_PAGE);
+        let found = bingos::list_for_guild(
+            pool,
+            guild_id,
+            status,
+            now,
+            BINGOS_PER_PAGE,
+            page * BINGOS_PER_PAGE,
+        )
+        .await?;
+
+        let lines = found
+            .iter()
+            .map(|bingo| bingo_line(bingo, now))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let embed = CreateEmbed::new()
+            .title("Bingos")
+            .description(lines)
+            .footer(CreateEmbedFooter::new(format!(
+                "Page {} of {total_pages} · {total} bingos",
+                page + 1
+            )));
+        Ok(PageView { embed, total_pages })
+    })
+    .await
+}
+
+/// Shows one bingo's dates, status, board size and how much is set up.
+///
+/// Times are Discord timestamps, shown in each reader's own timezone. The reply is private to
+/// the person who ran the command.
+#[poise::command(slash_command, guild_only)]
+pub async fn info(
+    ctx: Context<'_>,
+    #[description = "Name of the bingo"]
+    #[autocomplete = "autocomplete_bingo_name"]
+    name: String,
+) -> Result<(), Error> {
+    let pool = &ctx.data().db;
+    let guild_id = guild_id_of(ctx)?;
+
+    let Some(bingo) = bingos::find_by_name(pool, guild_id, &name).await? else {
+        ctx.send(
+            poise::CreateReply::default()
+                .content(format!(
+                    "This server has no bingo named **{}**.",
+                    name.trim()
+                ))
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    };
+
+    let stats = bingos::stats(pool, bingo.id).await?;
+    ctx.send(
+        poise::CreateReply::default()
+            .embed(info_embed(&bingo, &stats, Utc::now()))
+            .ephemeral(true),
+    )
+    .await?;
     Ok(())
 }
 
@@ -212,5 +417,50 @@ mod tests {
         assert!(result(0, 3).is_err());
         assert!(result(3, 0).is_err());
         assert!(result(1, 1).is_ok());
+    }
+    fn bingo(name: &str, from: &str, to: &str) -> Bingo {
+        Bingo {
+            id: 1,
+            name: name.to_string(),
+            guild_id: 7,
+            starts_at: from.parse().unwrap(),
+            ends_at: to.parse().unwrap(),
+            board_rows: 3,
+            board_columns: 5,
+        }
+    }
+
+    #[test]
+    fn a_list_line_shows_name_status_dates_and_board_size() {
+        let winter = bingo("Winter", "2026-12-03T00:00:00Z", "2027-01-03T00:00:00Z");
+
+        let line = bingo_line(&winter, "2026-12-10T00:00:00Z".parse().unwrap());
+
+        assert_eq!(
+            line,
+            format!(
+                "**Winter** · Running · <t:{}:d> to <t:{}:d> · 3x5",
+                winter.starts_at.timestamp(),
+                winter.ends_at.timestamp()
+            )
+        );
+    }
+
+    #[test]
+    fn a_list_line_reports_upcoming_and_ended() {
+        let winter = bingo("Winter", "2026-12-03T00:00:00Z", "2027-01-03T00:00:00Z");
+
+        let before = bingo_line(&winter, "2026-11-01T00:00:00Z".parse().unwrap());
+        let after = bingo_line(&winter, "2027-02-01T00:00:00Z".parse().unwrap());
+
+        assert!(before.contains("· Upcoming ·"));
+        assert!(after.contains("· Ended ·"));
+    }
+
+    #[test]
+    fn status_choices_map_to_database_statuses() {
+        assert_eq!(Status::from(StatusChoice::Running), Status::Running);
+        assert_eq!(Status::from(StatusChoice::Upcoming), Status::Upcoming);
+        assert_eq!(Status::from(StatusChoice::Ended), Status::Ended);
     }
 }

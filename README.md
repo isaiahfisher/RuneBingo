@@ -39,6 +39,32 @@ The board size cannot be changed after creation, and bingos cannot be edited or 
 
 Mistakes are reported in a private message, for example a badly formed date, an end before the start, or a name that is already used.
 
+### `/bingo list`
+
+Lists this server's bingos, ten to a page. Anyone can use it, and the reply is private.
+
+| Option | Meaning |
+| --- | --- |
+| `status` | Optional. Choose Running, Upcoming or Ended to show only those bingos. |
+
+Each line shows the bingo's name, its status, its start and end dates, and its board size as rows x columns, for example `3x5`.
+
+- **Running** means the current time is from the start up to, but not including, the end.
+- **Upcoming** means it has not started yet.
+- **Ended** means the end time has passed.
+
+The order is running bingos first, then upcoming ones with the soonest first, then ended ones with the most recent first. Dates are Discord timestamps, so each reader sees them in their own timezone. Use the Previous and Next buttons to change pages. Only the person who ran the command can press them, and they stop working after 5 idle minutes.
+
+### `/bingo info`
+
+Shows the details of one bingo on this server. Anyone can use it, and the reply is private.
+
+| Option | Meaning |
+| --- | --- |
+| `name` | The bingo to show. Suggestions from this server's bingos appear as you type. Ignores case. |
+
+The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams, and how many tiles are placed out of the board's total cells.
+
 ### `/itemset list`
 
 Lists the shared item sets, ten to a page, with each set's name and number of items. Anyone can use it, and the reply is private.
