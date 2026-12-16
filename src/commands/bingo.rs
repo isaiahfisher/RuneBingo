@@ -2,6 +2,8 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use poise::serenity_prelude as serenity;
 use serenity::{AutocompleteChoice, CreateAutocompleteResponse, CreateEmbed, CreateEmbedFooter};
 
+use crate::commands::create_wizard::{self, CreateDraft};
+use crate::commands::money::{format_gp, parse_gp};
 use crate::commands::pagination::{PageView, page_count, paged_reply};
 use crate::commands::signup::{join, link};
 use crate::db::bingos::{self, Bingo, BingoStats, CreateOutcome, NewBingo};
@@ -63,7 +65,7 @@ fn info_embed(bingo: &Bingo, stats: &BingoStats, now: DateTime<Utc>) -> CreateEm
         "players"
     };
 
-    CreateEmbed::new()
+    let mut embed = CreateEmbed::new()
         .title(&bingo.name)
         .description(format!(
             "**{}**\nStarts <t:{}:F>\nEnds <t:{}:F>",
@@ -88,7 +90,38 @@ fn info_embed(bingo: &Bingo, stats: &BingoStats, now: DateTime<Utc>) -> CreateEm
             false,
         )
         .field("Teams", stats.teams.to_string(), true)
-        .field("Tiles", format!("{} of {cells} filled", stats.tiles), true)
+        .field("Tiles", format!("{} of {cells} filled", stats.tiles), true);
+
+    if let Some(fees) = fee_summary(bingo) {
+        embed =
+            embed
+                .field("Entry fee", fees, false)
+                .field("Payments", payment_summary(stats), false);
+    }
+    embed
+}
+
+/// The entry fees as shown to players, or nothing when the bingo is free.
+pub(crate) fn fee_summary(bingo: &Bingo) -> Option<String> {
+    if bingo.member_fee == 0 && bingo.guest_fee == 0 {
+        return None;
+    }
+    Some(format!(
+        "Clan member: {} · Guest: {}",
+        format_gp(bingo.member_fee),
+        format_gp(bingo.guest_fee)
+    ))
+}
+
+/// How many players have paid and how much has been collected against what is expected.
+fn payment_summary(stats: &BingoStats) -> String {
+    format!(
+        "{} of {} players paid · {} of {} collected",
+        stats.paid_players,
+        stats.participants,
+        format_gp(stats.collected_fees),
+        format_gp(stats.expected_fees)
+    )
 }
 
 /// The guild the command ran in, as the signed integer the database stores.
@@ -97,6 +130,32 @@ pub(crate) fn guild_id_of(ctx: Context<'_>) -> Result<i64, Error> {
         .guild_id()
         .ok_or_else(|| anyhow::anyhow!("command ran outside a guild"))?;
     Ok(i64::try_from(guild_id.get())?)
+}
+
+/// Finds a bingo on this server by name, or tells the user privately that there is none.
+///
+/// Returns `None` after sending that message when no bingo has the name.
+pub(crate) async fn find_bingo_or_reply(
+    ctx: Context<'_>,
+    name: &str,
+) -> Result<Option<Bingo>, Error> {
+    let guild_id = guild_id_of(ctx)?;
+
+    match bingos::find_by_name(&ctx.data().db, guild_id, name).await? {
+        Some(bingo) => Ok(Some(bingo)),
+        None => {
+            ctx.send(
+                poise::CreateReply::default()
+                    .content(format!(
+                        "This server has no bingo named **{}**.",
+                        name.trim()
+                    ))
+                    .ephemeral(true),
+            )
+            .await?;
+            Ok(None)
+        }
+    }
 }
 
 /// Suggests the names of this server's bingos that contain what the user has typed so far.
@@ -134,33 +193,44 @@ fn reset_on(input: &str) -> Result<DateTime<Utc>, String> {
     Ok(date.and_time(NaiveTime::MIN).and_utc())
 }
 
+/// The raw values typed into `/bingo create`, before they are checked.
+pub(crate) struct BingoInput<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) start: &'a str,
+    pub(crate) end: &'a str,
+    pub(crate) board_rows: i32,
+    pub(crate) board_columns: i32,
+    pub(crate) member_fee: Option<&'a str>,
+    pub(crate) guest_fee: Option<&'a str>,
+}
+
 /// Checks the `/bingo create` input and turns it into a [`NewBingo`].
 ///
 /// The end date is exclusive: the bingo ends at 00:00 UTC on that day. A start date earlier than
-/// today (UTC) is refused; starting today is allowed. Errors are written for the person who ran
-/// the command, so they can be shown as they are.
-fn build_new_bingo(
+/// today (UTC) is refused; starting today is allowed. Entry fees are read with [`parse_gp`], so
+/// `5m` and `500k` work, and a missing fee means free. Errors are written for the person who ran the command, so they can be
+/// shown as they are.
+pub(crate) fn build_new_bingo(
     guild_id: i64,
-    name: &str,
-    start: &str,
-    end: &str,
-    board_rows: i32,
-    board_columns: i32,
+    input: &BingoInput<'_>,
     now: DateTime<Utc>,
 ) -> Result<NewBingo, String> {
-    let name = name.trim();
+    let name = input.name.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
         return Err(format!(
             "The name must be between 1 and {MAX_NAME_CHARS} characters."
         ));
     }
 
-    if board_rows < 1 || board_columns < 1 {
+    if input.board_rows < 1 || input.board_columns < 1 {
         return Err("The board needs at least 1 row and 1 column.".to_string());
     }
 
-    let starts_at = reset_on(start)?;
-    let ends_at = reset_on(end)?;
+    let member_fee = parse_fee(input.member_fee, "member fee")?;
+    let guest_fee = parse_fee(input.guest_fee, "guest fee")?;
+
+    let starts_at = reset_on(input.start)?;
+    let ends_at = reset_on(input.end)?;
 
     if starts_at.date_naive() < now.date_naive() {
         return Err("The start date is in the past.".to_string());
@@ -174,9 +244,21 @@ fn build_new_bingo(
         name: name.to_string(),
         starts_at,
         ends_at,
-        board_rows,
-        board_columns,
+        board_rows: input.board_rows,
+        board_columns: input.board_columns,
+        member_fee,
+        guest_fee,
     })
+}
+
+/// Reads an optional fee typed into `/bingo create`, where leaving it out means free.
+///
+/// The error names which fee was wrong, since both are typed in one command.
+fn parse_fee(input: Option<&str>, which: &str) -> Result<i64, String> {
+    match input {
+        None => Ok(0),
+        Some(text) => parse_gp(text).map_err(|message| format!("The {which}: {message}")),
+    }
 }
 
 /// Manage bingos on this server.
@@ -190,26 +272,66 @@ pub async fn bingo(_ctx: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
 
+/// The public announcement posted when a bingo has been created.
+pub(crate) fn created_message(bingo: &Bingo) -> String {
+    let fees = fee_summary(bingo)
+        .map(|fees| format!("\nEntry fee: {fees}."))
+        .unwrap_or_default();
+    format!(
+        "Created **{}**: {} rows x {} columns.\nStarts <t:{}:F> and ends <t:{}:F>.{fees}",
+        bingo.name,
+        bingo.board_rows,
+        bingo.board_columns,
+        bingo.starts_at.timestamp(),
+        bingo.ends_at.timestamp(),
+    )
+}
+
 /// Creates a bingo that runs from one daily reset to another.
 ///
-/// Dates are `YYYY-MM-DD` and always mean 00:00 UTC, RuneScape's reset. The bingo ends at the
-/// start of the end date. The reply shows both times in each reader's own timezone.
+/// Give the name, start, end, rows and columns to create it in one step, with the fees as
+/// optional extras. Leave any of those five out and a guided form opens instead, pre-filled with
+/// what you did give, followed by a summary you confirm with a button. Dates are `YYYY-MM-DD`
+/// and always mean 00:00 UTC, RuneScape's reset. The bingo ends at the start of the end date.
+/// Fees accept abbreviations such as `5m` and `500k`.
+#[allow(clippy::too_many_arguments)]
 #[poise::command(slash_command, guild_only, required_permissions = "MANAGE_GUILD")]
 pub async fn create(
     ctx: Context<'_>,
-    #[description = "Name of the bingo, unique on this server"] name: String,
-    #[description = "First day, as YYYY-MM-DD (starts at reset, 00:00 UTC)"] start: String,
-    #[description = "End day, as YYYY-MM-DD (ends at reset, 00:00 UTC)"] end: String,
+    #[description = "Name of the bingo, unique on this server"] name: Option<String>,
+    #[description = "First day, as YYYY-MM-DD (starts at reset, 00:00 UTC)"] start: Option<String>,
+    #[description = "End day, as YYYY-MM-DD (ends at reset, 00:00 UTC)"] end: Option<String>,
     #[description = "Number of board rows"]
     #[min = 1]
-    rows: i32,
+    rows: Option<i32>,
     #[description = "Number of board columns"]
     #[min = 1]
-    columns: i32,
+    columns: Option<i32>,
+    #[description = "Entry fee for clan members, like 5m or 500k. Leave out for free"]
+    member_fee: Option<String>,
+    #[description = "Entry fee for guests, like 5m or 500k. Leave out for free"] guest_fee: Option<
+        String,
+    >,
 ) -> Result<(), Error> {
     let guild_id = guild_id_of(ctx)?;
 
-    let new = match build_new_bingo(guild_id, &name, &start, &end, rows, columns, Utc::now()) {
+    let draft = CreateDraft {
+        name: name.unwrap_or_default(),
+        start: start.unwrap_or_default(),
+        end: end.unwrap_or_default(),
+        rows: rows.map(|rows| rows.to_string()).unwrap_or_default(),
+        columns: columns
+            .map(|columns| columns.to_string())
+            .unwrap_or_default(),
+        member_fee: member_fee.unwrap_or_default(),
+        guest_fee: guest_fee.unwrap_or_default(),
+    };
+
+    if !draft.is_complete() {
+        return create_wizard::run(ctx, guild_id, draft).await;
+    }
+
+    let new = match draft.validate(guild_id, Utc::now()) {
         Ok(new) => new,
         Err(message) => {
             ctx.send(
@@ -224,15 +346,7 @@ pub async fn create(
 
     match bingos::create(&ctx.data().db, &new).await? {
         CreateOutcome::Created(bingo) => {
-            ctx.say(format!(
-                "Created **{}**: {} rows x {} columns.\nStarts <t:{}:F> and ends <t:{}:F>.",
-                bingo.name,
-                bingo.board_rows,
-                bingo.board_columns,
-                bingo.starts_at.timestamp(),
-                bingo.ends_at.timestamp(),
-            ))
-            .await?;
+            ctx.say(created_message(&bingo)).await?;
         }
         CreateOutcome::NameTaken => {
             ctx.send(
@@ -349,8 +463,20 @@ mod tests {
         "2026-12-01T15:30:00Z".parse().unwrap()
     }
 
+    fn input<'a>(name: &'a str, start: &'a str, end: &'a str) -> BingoInput<'a> {
+        BingoInput {
+            name,
+            start,
+            end,
+            board_rows: 3,
+            board_columns: 4,
+            member_fee: None,
+            guest_fee: None,
+        }
+    }
+
     fn build(name: &str, start: &str, end: &str) -> Result<NewBingo, String> {
-        build_new_bingo(7, name, start, end, 3, 4, now())
+        build_new_bingo(7, &input(name, start, end), now())
     }
 
     #[test]
@@ -408,15 +534,10 @@ mod tests {
     #[test]
     fn the_board_needs_at_least_one_row_and_column() {
         let result = |rows, columns| {
-            build_new_bingo(
-                7,
-                "Winter",
-                "2026-12-03",
-                "2026-12-10",
-                rows,
-                columns,
-                now(),
-            )
+            let mut sized = input("Winter", "2026-12-03", "2026-12-10");
+            sized.board_rows = rows;
+            sized.board_columns = columns;
+            build_new_bingo(7, &sized, now())
         };
         assert!(result(0, 3).is_err());
         assert!(result(3, 0).is_err());
@@ -431,6 +552,8 @@ mod tests {
             ends_at: to.parse().unwrap(),
             board_rows: 3,
             board_columns: 5,
+            member_fee: 2_000_000,
+            guest_fee: 5_000_000,
         }
     }
 
@@ -466,5 +589,89 @@ mod tests {
         assert_eq!(Status::from(StatusChoice::Running), Status::Running);
         assert_eq!(Status::from(StatusChoice::Upcoming), Status::Upcoming);
         assert_eq!(Status::from(StatusChoice::Ended), Status::Ended);
+    }
+    #[test]
+    fn fees_default_to_free_and_are_carried_into_the_new_bingo() {
+        let free = build("Winter", "2026-12-03", "2026-12-10").unwrap();
+        assert_eq!((free.member_fee, free.guest_fee), (0, 0));
+
+        let mut paid = input("Winter", "2026-12-03", "2026-12-10");
+        paid.member_fee = Some("2m");
+        paid.guest_fee = Some("5M");
+        let bingo = build_new_bingo(7, &paid, now()).unwrap();
+        assert_eq!((bingo.member_fee, bingo.guest_fee), (2_000_000, 5_000_000));
+    }
+
+    #[test]
+    fn negative_fees_are_refused() {
+        let mut negative = input("Winter", "2026-12-03", "2026-12-10");
+        negative.member_fee = Some("-1");
+        assert!(build_new_bingo(7, &negative, now()).is_err());
+
+        let mut negative = input("Winter", "2026-12-03", "2026-12-10");
+        negative.guest_fee = Some("-1m");
+        assert!(build_new_bingo(7, &negative, now()).is_err());
+    }
+
+    #[test]
+    fn abbreviated_fees_are_read_exactly() {
+        let mut abbreviated = input("Winter", "2026-12-03", "2026-12-10");
+        abbreviated.member_fee = Some("500k");
+        abbreviated.guest_fee = Some("1.5m");
+
+        let bingo = build_new_bingo(7, &abbreviated, now()).unwrap();
+
+        assert_eq!((bingo.member_fee, bingo.guest_fee), (500_000, 1_500_000));
+    }
+
+    #[test]
+    fn a_bad_fee_error_names_which_fee_it_was() {
+        let mut bad = input("Winter", "2026-12-03", "2026-12-10");
+        bad.guest_fee = Some("lots");
+
+        let message = build_new_bingo(7, &bad, now()).unwrap_err();
+
+        assert!(message.starts_with("The guest fee:"));
+        assert!(message.contains("lots"));
+
+        let mut bad = input("Winter", "2026-12-03", "2026-12-10");
+        bad.member_fee = Some("1.2345k");
+        assert!(
+            build_new_bingo(7, &bad, now())
+                .unwrap_err()
+                .starts_with("The member fee:")
+        );
+    }
+
+    #[test]
+    fn the_fee_summary_is_hidden_for_a_free_bingo() {
+        let mut free = bingo("Winter", "2026-12-03T00:00:00Z", "2027-01-03T00:00:00Z");
+        free.member_fee = 0;
+        free.guest_fee = 0;
+        assert_eq!(fee_summary(&free), None);
+
+        let paid = bingo("Winter", "2026-12-03T00:00:00Z", "2027-01-03T00:00:00Z");
+        assert_eq!(
+            fee_summary(&paid).unwrap(),
+            "Clan member: 2,000,000 gp · Guest: 5,000,000 gp"
+        );
+    }
+
+    #[test]
+    fn the_payment_summary_compares_collected_with_expected() {
+        let stats = BingoStats {
+            participants: 4,
+            linked_players: 3,
+            teams: 0,
+            tiles: 0,
+            paid_players: 2,
+            expected_fees: 14_000_000,
+            collected_fees: 7_000_000,
+        };
+
+        assert_eq!(
+            payment_summary(&stats),
+            "2 of 4 players paid · 7,000,000 gp of 14,000,000 gp collected"
+        );
     }
 }

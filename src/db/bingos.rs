@@ -15,6 +15,8 @@ pub struct Bingo {
     pub ends_at: DateTime<Utc>,
     pub board_rows: i32,
     pub board_columns: i32,
+    pub member_fee: i64,
+    pub guest_fee: i64,
 }
 
 /// The values needed to create a bingo.
@@ -30,6 +32,8 @@ pub struct NewBingo {
     pub ends_at: DateTime<Utc>,
     pub board_rows: i32,
     pub board_columns: i32,
+    pub member_fee: i64,
+    pub guest_fee: i64,
 }
 
 /// The result of trying to create a bingo.
@@ -49,10 +53,11 @@ pub enum CreateOutcome {
 pub async fn create(pool: &PgPool, new: &NewBingo) -> Result<CreateOutcome> {
     let created = sqlx::query_as::<_, Bingo>(
         "INSERT INTO pvm_bingo.bingos
-             (name, guild_id, starts_at, ends_at, board_rows, board_columns)
-         VALUES ($1, $2, $3, $4, $5, $6)
+             (name, guild_id, starts_at, ends_at, board_rows, board_columns, member_fee, guest_fee)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (guild_id, (LOWER(name))) DO NOTHING
-         RETURNING id, name, guild_id, starts_at, ends_at, board_rows, board_columns",
+         RETURNING id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
+                   member_fee, guest_fee",
     )
     .bind(&new.name)
     .bind(new.guild_id)
@@ -60,6 +65,8 @@ pub async fn create(pool: &PgPool, new: &NewBingo) -> Result<CreateOutcome> {
     .bind(new.ends_at)
     .bind(new.board_rows)
     .bind(new.board_columns)
+    .bind(new.member_fee)
+    .bind(new.guest_fee)
     .fetch_optional(pool)
     .await
     .with_context(|| format!("failed to create bingo {:?}", new.name))?;
@@ -85,12 +92,29 @@ impl Bingo {
 }
 
 /// How much has been set up for a bingo, shown by `/bingo info`.
+///
+/// `expected_fees` adds up each participant's entry fee, which is the member fee for clan
+/// members and the guest fee for everyone else. `collected_fees` adds up only those marked paid.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct BingoStats {
     pub participants: i64,
     pub linked_players: i64,
     pub teams: i64,
     pub tiles: i64,
+    pub paid_players: i64,
+    pub expected_fees: i64,
+    pub collected_fees: i64,
+}
+
+impl Bingo {
+    /// The entry fee a participant owes: the member fee for clan members, else the guest fee.
+    pub fn fee_for(&self, is_clan_member: bool) -> i64 {
+        if is_clan_member {
+            self.member_fee
+        } else {
+            self.guest_fee
+        }
+    }
 }
 
 /// Returns one page of a guild's bingos, running first, then upcoming (soonest first), then
@@ -112,11 +136,13 @@ pub async fn list_for_guild(
     sqlx::query_as::<_, Bingo>(
         "WITH ranked AS (
              SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
+                    member_fee, guest_fee,
                     CASE WHEN $2 < starts_at THEN 1 WHEN $2 < ends_at THEN 0 ELSE 2 END AS rank
              FROM pvm_bingo.bingos
              WHERE guild_id = $1
          )
-         SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns
+         SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
+                member_fee, guest_fee
          FROM ranked
          WHERE ($3::int IS NULL OR rank = $3)
          ORDER BY rank,
@@ -165,7 +191,8 @@ pub async fn count_for_guild(
 /// Returns an error if the query fails.
 pub async fn find_by_name(pool: &PgPool, guild_id: i64, name: &str) -> Result<Option<Bingo>> {
     sqlx::query_as::<_, Bingo>(
-        "SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns
+        "SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
+                member_fee, guest_fee
          FROM pvm_bingo.bingos
          WHERE guild_id = $1 AND LOWER(name) = LOWER($2)",
     )
@@ -211,7 +238,17 @@ pub async fn stats(pool: &PgPool, bingo_id: i64) -> Result<BingoStats> {
              (SELECT COUNT(*) FROM pvm_bingo.bingo_participants WHERE bingo_id = $1) AS participants,
              (SELECT COUNT(runescape_name) FROM pvm_bingo.bingo_participants WHERE bingo_id = $1) AS linked_players,
              (SELECT COUNT(*) FROM pvm_bingo.teams WHERE bingo_id = $1) AS teams,
-             (SELECT COUNT(*) FROM pvm_bingo.tiles WHERE bingo_id = $1) AS tiles",
+             (SELECT COUNT(*) FROM pvm_bingo.tiles WHERE bingo_id = $1) AS tiles,
+             (SELECT COUNT(*) FROM pvm_bingo.bingo_participants
+               WHERE bingo_id = $1 AND paid_at IS NOT NULL) AS paid_players,
+             (SELECT COALESCE(SUM(CASE WHEN p.is_clan_member THEN b.member_fee ELSE b.guest_fee END), 0)::bigint
+                FROM pvm_bingo.bingo_participants p
+                JOIN pvm_bingo.bingos b ON b.id = p.bingo_id
+               WHERE p.bingo_id = $1) AS expected_fees,
+             (SELECT COALESCE(SUM(CASE WHEN p.is_clan_member THEN b.member_fee ELSE b.guest_fee END), 0)::bigint
+                FROM pvm_bingo.bingo_participants p
+                JOIN pvm_bingo.bingos b ON b.id = p.bingo_id
+               WHERE p.bingo_id = $1 AND p.paid_at IS NOT NULL) AS collected_fees",
     )
     .bind(bingo_id)
     .fetch_one(pool)
@@ -286,6 +323,8 @@ mod tests {
             ends_at: at("2027-01-03T00:00:00Z"),
             board_rows: 3,
             board_columns: 5,
+            member_fee: 2_000_000,
+            guest_fee: 5_000_000,
         }
     }
 
@@ -301,6 +340,7 @@ mod tests {
         assert_eq!(bingo.starts_at, at("2026-12-03T00:00:00Z"));
         assert_eq!(bingo.ends_at, at("2027-01-03T00:00:00Z"));
         assert_eq!((bingo.board_rows, bingo.board_columns), (3, 5));
+        assert_eq!((bingo.member_fee, bingo.guest_fee), (2_000_000, 5_000_000));
     }
 
     #[sqlx::test]
@@ -419,6 +459,8 @@ mod tests {
             ends_at: at("2027-01-03T00:00:00Z"),
             board_rows: 3,
             board_columns: 3,
+            member_fee: 0,
+            guest_fee: 0,
         };
 
         assert_eq!(
@@ -587,7 +629,10 @@ mod tests {
                 participants: 0,
                 linked_players: 0,
                 teams: 0,
-                tiles: 0
+                tiles: 0,
+                paid_players: 0,
+                expected_fees: 0,
+                collected_fees: 0
             }
         );
     }
@@ -658,9 +703,72 @@ mod tests {
                 participants: 2,
                 linked_players: 1,
                 teams: 2,
-                tiles: 2
+                tiles: 2,
+                paid_players: 0,
+                expected_fees: 10_000_000,
+                collected_fees: 0
             }
         );
+    }
+
+    #[sqlx::test]
+    async fn stats_total_the_fees_by_member_or_guest_and_by_paid_status(pool: PgPool) {
+        let mut new = new_bingo(10, "Fees");
+        new.member_fee = 2_000_000;
+        new.guest_fee = 5_000_000;
+        let CreateOutcome::Created(bingo) = create(&pool, &new).await.unwrap() else {
+            panic!("expected the bingo to be created");
+        };
+
+        for (discord_id, is_member, paid) in [
+            (1, true, true),
+            (2, false, true),
+            (3, false, false),
+            (4, true, false),
+        ] {
+            sqlx::query(
+                "INSERT INTO pvm_bingo.bingo_participants
+                     (discord_id, bingo_id, is_clan_member, paid_at, paid_by)
+                 VALUES ($1, $2, $3,
+                         CASE WHEN $4 THEN NOW() END,
+                         CASE WHEN $4 THEN 99 END)",
+            )
+            .bind(discord_id)
+            .bind(bingo.id)
+            .bind(is_member)
+            .bind(paid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let counted = stats(&pool, bingo.id).await.unwrap();
+
+        assert_eq!(counted.participants, 4);
+        assert_eq!(counted.paid_players, 2);
+        assert_eq!(counted.expected_fees, 2 * 2_000_000 + 2 * 5_000_000);
+        assert_eq!(counted.collected_fees, 2_000_000 + 5_000_000);
+    }
+
+    #[test]
+    fn the_fee_depends_on_clan_membership() {
+        let mut bingo = Bingo {
+            id: 1,
+            name: "Fees".to_string(),
+            guild_id: 1,
+            starts_at: at("2026-12-03T00:00:00Z"),
+            ends_at: at("2027-01-03T00:00:00Z"),
+            board_rows: 3,
+            board_columns: 3,
+            member_fee: 2_000_000,
+            guest_fee: 5_000_000,
+        };
+
+        assert_eq!(bingo.fee_for(true), 2_000_000);
+        assert_eq!(bingo.fee_for(false), 5_000_000);
+
+        bingo.member_fee = 0;
+        assert_eq!(bingo.fee_for(true), 0);
     }
 
     async fn participant_signed_up_at(pool: &PgPool, signed_up: &str) -> i64 {

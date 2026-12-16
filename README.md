@@ -16,7 +16,18 @@ Replies "Pong!" in the channel. Use it to check that the bot is online.
 
 ### `/bingo create`
 
-Creates a bingo on this server. Requires **Manage Server**.
+Creates a bingo on this server. Requires **Manage Server**. There are two ways to use it:
+
+- **In one step.** Give `name`, `start`, `end`, `rows` and `columns`, and the bingo is created straight away. The fees are optional extras, and leaving them out means a free bingo.
+- **With the guided wizard.** Leave out any of those five and a form opens instead. Whatever you did supply is already filled in. After you submit it, a private summary shows what the bot understood, with the dates as timestamps in your own timezone. The buttons are:
+  - **Create** saves the bingo and announces it in the channel. It is disabled while something is wrong.
+  - **Edit details** reopens the form with your answers.
+  - **Set entry fees** opens a second form for the clan member fee and the guest fee. Leave a box empty for no fee.
+  - **Cancel** discards everything.
+
+  A mistake, such as a badly formed date, does not lose your other answers. The summary explains the problem, and **Edit details** reopens the form to fix it. A name that is already used is reported the same way. Nothing is saved until you press Create. The wizard ends after 10 idle minutes, or 14 minutes in total.
+
+Options:
 
 | Option | Meaning |
 | --- | --- |
@@ -25,6 +36,8 @@ Creates a bingo on this server. Requires **Manage Server**.
 | `end` | End day, written `YYYY-MM-DD`. |
 | `rows` | Number of board rows. At least 1. |
 | `columns` | Number of board columns. At least 1. |
+| `member_fee` | Optional. Entry fee for clan members, such as `5m` or `500k`. Leave out for no fee. |
+| `guest_fee` | Optional. Entry fee for everyone else, such as `5m` or `500k`. Leave out for no fee. |
 
 How dates work:
 
@@ -37,7 +50,9 @@ The reply shows the start and end as Discord timestamps, which each reader sees 
 
 The board size cannot be changed after creation, and bingos cannot be edited or deleted from Discord. Boards need not be square, and no maximum size is enforced.
 
-Mistakes are reported in a private message, for example a badly formed date, an end before the start, or a name that is already used.
+Fees are amounts of gold pieces. Write them in full (`5000000` or `5,000,000`) or with the usual suffixes, in either case: `K` for thousand, `M` for million and `B` for billion. Examples: `500k`, `50M`, `1.5m`, `2b`. A decimal point is only accepted with a suffix, and the result must be a whole number of gp, so `1.5k` is 1,500 but `1.2345k` is refused. Fees cannot be negative. The bot only records who has paid. It does not handle any gold itself.
+
+When you give all five options, mistakes are reported in a private message, for example a badly formed date, an end before the start, or a name that is already used.
 
 ### `/bingo list`
 
@@ -63,7 +78,7 @@ Shows the details of one bingo on this server. Anyone can use it, and the reply 
 | --- | --- |
 | `name` | The bingo to show. Suggestions from this server's bingos appear as you type. Ignores case. |
 
-The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams, and how many tiles are placed out of the board's total cells.
+The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams, and how many tiles are placed out of the board's total cells. If the bingo has an entry fee, it also shows both fees, how many players have paid, and how much gold has been collected out of the total expected.
 
 ### `/bingo join`
 
@@ -73,6 +88,7 @@ Signs you up to a bingo and tries to link your RuneScape name. Anyone can use it
 | --- | --- |
 | `bingo` | The bingo to join. Suggestions from this server's bingos appear as you type. |
 | `rsn` | Optional. Your RuneScape name. If you leave it out, your server name is tried instead: your nickname on this server, or else your Discord display name. |
+| `clan_member` | Optional. Whether you are in the clan, which decides your entry fee. Defaults to no. An admin can correct it when they mark you as paid. |
 
 How the name is chosen and checked:
 
@@ -90,7 +106,8 @@ Other rules:
 
 - You can join each bingo once. Joining again tells you whether a name is linked.
 - A bingo that has already ended cannot be joined.
-- Drops are counted from the moment you join, not from the start of the bingo.
+- Drops are counted from the moment you join, not from the start of the bingo. They are counted whether or not your entry fee is marked as paid.
+- If the bingo has an entry fee, the reply states the fee that applies to you. An admin marks you as paid once it has been received.
 - You can only sign yourself up.
 
 ### `/bingo link`
@@ -105,6 +122,44 @@ Links your RuneScape name to a bingo you have joined, or replaces the name you l
 The name is cleaned and checked the same way as in `/bingo join`, and is linked only if the player exists and has a visible Event Log. If the check fails, nothing is changed and your current name stays. Each name can be linked by one person per bingo, ignoring upper and lower case. The command fails with a message if you have not joined the bingo yet or it has ended.
 
 If a name stops working, for example after a RuneScape name change, run `/bingo link` again with the new one. The RuneScape API does not report name changes, so the bot cannot tell on its own.
+
+### `/payment`
+
+Tracks who has paid the entry fee. These commands only record payments, and an unpaid player's drops still count. The commands require **Manage Server** by default and are hidden from everyone else. To let a role, such as a bingo admin role, use them without giving it Manage Server, allow `/payment` for that role under Server Settings, then Integrations. That setting covers all three subcommands together. Every reply is private.
+
+The fee a player owes is the bingo's member fee if they joined as a clan member, and its guest fee otherwise.
+
+#### `/payment verify`
+
+Marks a player's entry fee as paid.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+| `player` | The Discord user who paid. They must have joined the bingo. |
+| `clan_member` | Optional. Corrects whether the player is a clan member, so the fee recorded is the one they owed. |
+
+The bot records who marked the player as paid and when. Marking someone who is already paid changes nothing, and the reply says when they were first marked. This works on a bingo that has ended too.
+
+#### `/payment unverify`
+
+Clears a player's paid mark, for example after a mistake.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `player` | The Discord user to mark as unpaid. |
+
+#### `/payment list`
+
+Lists a bingo's players, ten to a page, with each player's mention, RuneScape name, rate, fee, and whether they have paid and when. Fees here use the compact form, such as `2M gp` or `1.5M gp`. An amount that does not show exactly in that form, such as 1,234,567, is written in full.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `show` | Optional. Choose Paid or Unpaid to show only those players. |
+
+Use the Previous and Next buttons to change pages. Only the person who ran the command can press them, and they stop working after 5 idle minutes.
 
 ### `/itemset list`
 

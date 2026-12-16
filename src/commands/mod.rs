@@ -1,7 +1,10 @@
 mod bingo;
+mod create_wizard;
 mod itemset;
 mod itemset_build;
+mod money;
 mod pagination;
+mod payment;
 mod ping;
 mod signup;
 
@@ -11,7 +14,12 @@ use crate::state::{Data, Error};
 
 /// Returns every slash command the bot exposes, for registration with poise.
 pub fn all() -> Vec<poise::Command<Data, Error>> {
-    vec![ping::ping(), bingo::bingo(), itemset::itemset()]
+    vec![
+        ping::ping(),
+        bingo::bingo(),
+        itemset::itemset(),
+        payment::payment(),
+    ]
 }
 
 /// Registers the slash commands with Discord.

@@ -3,9 +3,10 @@ use chrono::Utc;
 use poise::serenity_prelude as serenity;
 use serenity::{Colour, CreateEmbed};
 
-use crate::commands::bingo::{autocomplete_bingo_name, guild_id_of};
-use crate::db::bingos::{self, Bingo};
-use crate::db::participants::{self, JoinOutcome, LinkOutcome};
+use crate::commands::bingo::{autocomplete_bingo_name, find_bingo_or_reply};
+use crate::commands::money::format_gp;
+use crate::db::bingos::Bingo;
+use crate::db::participants::{self, JoinOutcome, LinkOutcome, Participant};
 use crate::db::status::Status;
 use crate::runescape::RunescapeClient;
 use crate::runescape::names::clean_display_name;
@@ -52,6 +53,15 @@ impl Message {
             body,
             good,
         }
+    }
+
+    /// Adds a paragraph to the end of the message, if there is one to add.
+    fn with_note(mut self, note: Option<String>) -> Self {
+        if let Some(note) = note {
+            self.body.push_str("\n\n");
+            self.body.push_str(&note);
+        }
+        self
     }
 
     /// Green for good news and orange for a warning the user needs to act on.
@@ -152,6 +162,41 @@ fn join_message(bingo_name: &str, result: &LinkResult, guessed: bool) -> Message
             ),
         ),
     }
+}
+
+/// The fee a new participant owes, with how it gets marked paid, or nothing for a free bingo.
+fn fee_note(bingo: &Bingo, is_clan_member: bool) -> Option<String> {
+    let fee = bingo.fee_for(is_clan_member);
+    if fee == 0 {
+        return None;
+    }
+
+    let rate = if is_clan_member {
+        "clan member rate"
+    } else {
+        "guest rate"
+    };
+    Some(format!(
+        "**Entry fee:** {} ({rate}). An admin marks you as paid once it has been received.",
+        format_gp(fee)
+    ))
+}
+
+/// Where a returning participant stands on their entry fee, or nothing for a free bingo.
+fn payment_status(bingo: &Bingo, participant: &Participant) -> Option<String> {
+    let fee = bingo.fee_for(participant.is_clan_member);
+    if fee == 0 {
+        return None;
+    }
+
+    Some(if participant.has_paid() {
+        "Your entry fee is marked as paid.".to_string()
+    } else {
+        format!(
+            "Your entry fee of {} is not marked as paid yet.",
+            format_gp(fee)
+        )
+    })
 }
 
 /// The reply to `/bingo link`.
@@ -257,14 +302,7 @@ async fn reply_message(ctx: Context<'_>, message: Message) -> Result<(), Error> 
 ///
 /// Returns `None` after sending the explanation when the bingo does not exist or has ended.
 async fn open_bingo(ctx: Context<'_>, name: &str) -> Result<Option<Bingo>, Error> {
-    let guild_id = guild_id_of(ctx)?;
-
-    let Some(bingo) = bingos::find_by_name(&ctx.data().db, guild_id, name).await? else {
-        reply_private(
-            ctx,
-            format!("This server has no bingo named **{}**.", name.trim()),
-        )
-        .await?;
+    let Some(bingo) = find_bingo_or_reply(ctx, name).await? else {
         return Ok(None);
     };
 
@@ -281,7 +319,8 @@ async fn open_bingo(ctx: Context<'_>, name: &str) -> Result<Option<Bingo>, Error
 /// Give your RuneScape name as `rsn`, or leave it out and your server name is tried instead. The
 /// name is looked up with the RuneScape API, and is linked only if that player exists and has a
 /// visible Event Log. If it cannot be linked you are still signed up, and the reply tells you to
-/// run `/bingo link`. Drops are only counted from the moment you join.
+/// run `/bingo link`. Drops are only counted from the moment you join. If the bingo has an entry
+/// fee, the reply states yours, which depends on `clan_member`.
 #[poise::command(slash_command, guild_only)]
 pub async fn join(
     ctx: Context<'_>,
@@ -289,6 +328,8 @@ pub async fn join(
     #[autocomplete = "autocomplete_bingo_name"]
     bingo: String,
     #[description = "Your RuneScape name. Leave out to use your server name"] rsn: Option<String>,
+    #[description = "Whether you are in the clan, which sets your entry fee. Defaults to no"]
+    clan_member: Option<bool>,
 ) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
     let Some(bingo) = open_bingo(ctx, &bingo).await? else {
@@ -298,9 +339,12 @@ pub async fn join(
     let data = ctx.data();
     let discord_id = i64::try_from(ctx.author().id.get())?;
 
-    let participant = match participants::join(&data.db, bingo.id, discord_id).await? {
+    let is_clan_member = clan_member.unwrap_or(false);
+    let participant = match participants::join(&data.db, bingo.id, discord_id, is_clan_member)
+        .await?
+    {
         JoinOutcome::AlreadyJoined(existing) => {
-            let text = match existing.runescape_name {
+            let mut text = match &existing.runescape_name {
                 Some(name) => format!(
                     "You have already joined **{}** as **{name}**. To change your name, use `/bingo link`.",
                     bingo.name
@@ -310,6 +354,10 @@ pub async fn join(
                     bingo.name
                 ),
             };
+            if let Some(status) = payment_status(&bingo, &existing) {
+                text.push_str("\n\n");
+                text.push_str(&status);
+            }
             return reply_private(ctx, text).await;
         }
         JoinOutcome::Joined(participant) => participant,
@@ -327,7 +375,9 @@ pub async fn join(
         Candidate::Nothing => (LinkResult::NoUsableName { reason: None }, true),
     };
 
-    reply_message(ctx, join_message(&bingo.name, &result, guessed)).await
+    let message = join_message(&bingo.name, &result, guessed)
+        .with_note(fee_note(&bingo, participant.is_clan_member));
+    reply_message(ctx, message).await
 }
 
 /// Links your RuneScape name to your sign-up for a bingo, replacing any name linked before.
@@ -505,5 +555,73 @@ mod tests {
         let message = link_message("Winter", &linked("Example"));
         assert!(message.good);
         assert!(message.body.contains("**Example**"));
+    }
+    fn bingo_with_fees(member_fee: i64, guest_fee: i64) -> Bingo {
+        Bingo {
+            id: 1,
+            name: "Winter".to_string(),
+            guild_id: 1,
+            starts_at: "2026-12-03T00:00:00Z".parse().unwrap(),
+            ends_at: "2027-01-03T00:00:00Z".parse().unwrap(),
+            board_rows: 3,
+            board_columns: 3,
+            member_fee,
+            guest_fee,
+        }
+    }
+
+    fn participant(is_clan_member: bool, paid: bool) -> Participant {
+        Participant {
+            id: 1,
+            bingo_id: 1,
+            discord_id: 1,
+            runescape_name: None,
+            created_at: "2026-12-03T00:00:00Z".parse().unwrap(),
+            is_clan_member,
+            paid_at: paid.then(|| "2026-12-04T00:00:00Z".parse().unwrap()),
+            paid_by: paid.then_some(99),
+        }
+    }
+
+    #[test]
+    fn a_free_bingo_has_no_fee_note() {
+        assert_eq!(fee_note(&bingo_with_fees(0, 0), true), None);
+        assert_eq!(fee_note(&bingo_with_fees(0, 5_000_000), true), None);
+    }
+
+    #[test]
+    fn the_fee_note_states_the_rate_that_applies() {
+        let bingo = bingo_with_fees(2_000_000, 5_000_000);
+
+        let member = fee_note(&bingo, true).unwrap();
+        let guest = fee_note(&bingo, false).unwrap();
+
+        assert!(member.contains("2,000,000 gp") && member.contains("clan member rate"));
+        assert!(guest.contains("5,000,000 gp") && guest.contains("guest rate"));
+    }
+
+    #[test]
+    fn a_note_is_added_as_its_own_paragraph() {
+        let message =
+            Message::new(true, "Title", "Body.".to_string()).with_note(Some("Note.".to_string()));
+        assert_eq!(message.body, "Body.\n\nNote.");
+
+        let unchanged = Message::new(true, "Title", "Body.".to_string()).with_note(None);
+        assert_eq!(unchanged.body, "Body.");
+    }
+
+    #[test]
+    fn payment_status_reports_paid_and_unpaid() {
+        let bingo = bingo_with_fees(2_000_000, 5_000_000);
+
+        let unpaid = payment_status(&bingo, &participant(false, false)).unwrap();
+        let paid = payment_status(&bingo, &participant(false, true)).unwrap();
+
+        assert!(unpaid.contains("5,000,000 gp") && unpaid.contains("not marked as paid"));
+        assert_eq!(paid, "Your entry fee is marked as paid.");
+        assert_eq!(
+            payment_status(&bingo_with_fees(0, 0), &participant(false, false)),
+            None
+        );
     }
 }
