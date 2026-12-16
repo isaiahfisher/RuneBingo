@@ -63,6 +63,41 @@ async fn tile(
     .await
 }
 
+async fn tile_with_targets(
+    pool: &PgPool,
+    bingo_id: i64,
+    cell: (i32, i32),
+    item_id: Option<i64>,
+    set_id: Option<i64>,
+    mode: &str,
+    count: i32,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "INSERT INTO pvm_bingo.tiles
+             (bingo_id, row, col, item_id, item_set_id, count_mode, required_count)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+    )
+    .bind(bingo_id)
+    .bind(cell.0)
+    .bind(cell.1)
+    .bind(item_id)
+    .bind(set_id)
+    .bind(mode)
+    .bind(count)
+    .fetch_one(pool)
+    .await
+}
+
+async fn tile_item_ids(pool: &PgPool, tile_id: i64) -> Vec<i64> {
+    sqlx::query_scalar(
+        "SELECT item_id FROM pvm_bingo.tile_items WHERE tile_id = $1 ORDER BY item_id",
+    )
+    .bind(tile_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
 async fn team(pool: &PgPool, bingo_id: i64, name: &str) -> sqlx::Result<i64> {
     sqlx::query_scalar("INSERT INTO pvm_bingo.teams (bingo_id, name) VALUES ($1, $2) RETURNING id")
         .bind(bingo_id)
@@ -269,4 +304,70 @@ async fn a_team_with_members_cannot_be_deleted(pool: PgPool) {
         .execute(&pool)
         .await;
     assert!(result.is_err());
+}
+
+#[sqlx::test]
+async fn a_tile_can_target_a_single_item_with_a_total_count(pool: PgPool) {
+    let bingo_id = bingo(&pool, "Single").await;
+    let wand = item(&pool, "Example Wand").await;
+
+    let result = tile_with_targets(&pool, bingo_id, (0, 0), Some(wand), None, "total", 3).await;
+    assert!(result.is_ok());
+}
+
+#[sqlx::test]
+async fn a_single_item_tile_cannot_be_distinct(pool: PgPool) {
+    let bingo_id = bingo(&pool, "Single").await;
+    let wand = item(&pool, "Example Wand").await;
+
+    let result = tile_with_targets(&pool, bingo_id, (0, 0), Some(wand), None, "distinct", 1).await;
+    assert!(result.is_err());
+}
+
+#[sqlx::test]
+async fn a_tile_needs_exactly_one_target(pool: PgPool) {
+    let bingo_id = bingo(&pool, "Targets").await;
+    let wand = item(&pool, "Example Wand").await;
+    let set = item_set(&pool, "Armour").await.unwrap();
+
+    let neither = tile_with_targets(&pool, bingo_id, (0, 0), None, None, "total", 1).await;
+    let both = tile_with_targets(&pool, bingo_id, (0, 1), Some(wand), Some(set), "total", 1).await;
+    assert!(neither.is_err());
+    assert!(both.is_err());
+}
+
+#[sqlx::test]
+async fn an_item_used_directly_by_a_tile_cannot_be_deleted(pool: PgPool) {
+    let bingo_id = bingo(&pool, "Single").await;
+    let wand = item(&pool, "Example Wand").await;
+    tile_with_targets(&pool, bingo_id, (0, 0), Some(wand), None, "total", 1)
+        .await
+        .unwrap();
+
+    let result = sqlx::query("DELETE FROM pvm_bingo.items WHERE id = $1")
+        .bind(wand)
+        .execute(&pool)
+        .await;
+    assert!(result.is_err());
+}
+
+#[sqlx::test]
+async fn the_tile_items_view_expands_direct_and_set_tiles(pool: PgPool) {
+    let bingo_id = bingo(&pool, "View").await;
+    let wand = item(&pool, "Example Wand").await;
+    let helmet = item(&pool, "Example Helmet").await;
+    let body = item(&pool, "Example Body").await;
+    let set = item_set(&pool, "Armour").await.unwrap();
+    add_to_set(&pool, set, helmet).await.unwrap();
+    add_to_set(&pool, set, body).await.unwrap();
+
+    let direct = tile_with_targets(&pool, bingo_id, (0, 0), Some(wand), None, "total", 2)
+        .await
+        .unwrap();
+    let grouped = tile_with_targets(&pool, bingo_id, (0, 1), None, Some(set), "distinct", 2)
+        .await
+        .unwrap();
+
+    assert_eq!(tile_item_ids(&pool, direct).await, vec![wand]);
+    assert_eq!(tile_item_ids(&pool, grouped).await, vec![helmet, body]);
 }
