@@ -2,6 +2,9 @@ use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
+use crate::db::contains_pattern;
+use crate::db::status::Status;
+
 /// A bingo as stored in the database.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Bingo {
@@ -65,6 +68,155 @@ pub async fn create(pool: &PgPool, new: &NewBingo) -> Result<CreateOutcome> {
         Some(bingo) => CreateOutcome::Created(bingo),
         None => CreateOutcome::NameTaken,
     })
+}
+
+impl Bingo {
+    /// The bingo's status at `now`. It runs from `starts_at` up to but not including `ends_at`,
+    /// matching the exclusive end date used when a bingo is created.
+    pub fn status_at(&self, now: DateTime<Utc>) -> Status {
+        if now < self.starts_at {
+            Status::Upcoming
+        } else if now < self.ends_at {
+            Status::Running
+        } else {
+            Status::Ended
+        }
+    }
+}
+
+/// How much has been set up for a bingo, shown by `/bingo info`.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct BingoStats {
+    pub participants: i64,
+    pub linked_players: i64,
+    pub teams: i64,
+    pub tiles: i64,
+}
+
+/// Returns one page of a guild's bingos, running first, then upcoming (soonest first), then
+/// ended (most recent first). `status` limits the list to one kind.
+///
+/// `now` decides which bingos count as running, upcoming or ended, and is a parameter so the
+/// result is repeatable. Use [`count_for_guild`] with the same arguments for the page count.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn list_for_guild(
+    pool: &PgPool,
+    guild_id: i64,
+    status: Option<Status>,
+    now: DateTime<Utc>,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<Bingo>> {
+    sqlx::query_as::<_, Bingo>(
+        "WITH ranked AS (
+             SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
+                    CASE WHEN $2 < starts_at THEN 1 WHEN $2 < ends_at THEN 0 ELSE 2 END AS rank
+             FROM pvm_bingo.bingos
+             WHERE guild_id = $1
+         )
+         SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns
+         FROM ranked
+         WHERE ($3::int IS NULL OR rank = $3)
+         ORDER BY rank,
+                  CASE WHEN rank = 1 THEN starts_at END ASC,
+                  CASE WHEN rank = 2 THEN ends_at END DESC,
+                  starts_at, id
+         LIMIT $4 OFFSET $5",
+    )
+    .bind(guild_id)
+    .bind(now)
+    .bind(status.map(Status::rank))
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+    .with_context(|| format!("failed to list the bingos of guild {guild_id}"))
+}
+
+/// Counts a guild's bingos, optionally only those with the given status at `now`.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn count_for_guild(
+    pool: &PgPool,
+    guild_id: i64,
+    status: Option<Status>,
+    now: DateTime<Utc>,
+) -> Result<i64> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pvm_bingo.bingos
+         WHERE guild_id = $1
+           AND ($3::int IS NULL
+                OR $3 = CASE WHEN $2 < starts_at THEN 1 WHEN $2 < ends_at THEN 0 ELSE 2 END)",
+    )
+    .bind(guild_id)
+    .bind(now)
+    .bind(status.map(Status::rank))
+    .fetch_one(pool)
+    .await
+    .with_context(|| format!("failed to count the bingos of guild {guild_id}"))
+}
+
+/// Finds a guild's bingo by name, ignoring case and surrounding space.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn find_by_name(pool: &PgPool, guild_id: i64, name: &str) -> Result<Option<Bingo>> {
+    sqlx::query_as::<_, Bingo>(
+        "SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns
+         FROM pvm_bingo.bingos
+         WHERE guild_id = $1 AND LOWER(name) = LOWER($2)",
+    )
+    .bind(guild_id)
+    .bind(name.trim())
+    .fetch_optional(pool)
+    .await
+    .with_context(|| format!("failed to look up bingo {name:?} in guild {guild_id}"))
+}
+
+/// Returns up to `limit` names of a guild's bingos that contain `search`, for autocomplete.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn names_matching(
+    pool: &PgPool,
+    guild_id: i64,
+    search: &str,
+    limit: i64,
+) -> Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT name FROM pvm_bingo.bingos
+         WHERE guild_id = $1 AND name ILIKE $2
+         ORDER BY LOWER(name), id
+         LIMIT $3",
+    )
+    .bind(guild_id)
+    .bind(contains_pattern(search))
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .with_context(|| format!("failed to search bingo names in guild {guild_id}"))
+}
+
+/// Counts what has been set up for a bingo: participants, how many of them have a RuneScape
+/// name linked, teams and placed tiles.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn stats(pool: &PgPool, bingo_id: i64) -> Result<BingoStats> {
+    sqlx::query_as::<_, BingoStats>(
+        "SELECT
+             (SELECT COUNT(*) FROM pvm_bingo.bingo_participants WHERE bingo_id = $1) AS participants,
+             (SELECT COUNT(runescape_name) FROM pvm_bingo.bingo_participants WHERE bingo_id = $1) AS linked_players,
+             (SELECT COUNT(*) FROM pvm_bingo.teams WHERE bingo_id = $1) AS teams,
+             (SELECT COUNT(*) FROM pvm_bingo.tiles WHERE bingo_id = $1) AS tiles",
+    )
+    .bind(bingo_id)
+    .fetch_one(pool)
+    .await
+    .with_context(|| format!("failed to count the contents of bingo {bingo_id}"))
 }
 
 /// The period during which a participant's drops count.
@@ -180,6 +332,335 @@ mod tests {
         bingo.ends_at = bingo.starts_at;
 
         assert!(create(&pool, &bingo).await.is_err());
+    }
+
+    fn now() -> DateTime<Utc> {
+        at("2026-12-10T12:00:00Z")
+    }
+
+    async fn bingo_between(
+        pool: &PgPool,
+        guild_id: i64,
+        name: &str,
+        from: &str,
+        to: &str,
+    ) -> Bingo {
+        let mut new = new_bingo(guild_id, name);
+        new.starts_at = at(from);
+        new.ends_at = at(to);
+        match create(pool, &new).await.unwrap() {
+            CreateOutcome::Created(bingo) => bingo,
+            CreateOutcome::NameTaken => panic!("expected {name:?} to be created"),
+        }
+    }
+
+    async fn seed_guild_bingos(pool: &PgPool) {
+        bingo_between(
+            pool,
+            10,
+            "Ended old",
+            "2026-11-01T00:00:00Z",
+            "2026-11-08T00:00:00Z",
+        )
+        .await;
+        bingo_between(
+            pool,
+            10,
+            "Upcoming far",
+            "2027-01-05T00:00:00Z",
+            "2027-01-12T00:00:00Z",
+        )
+        .await;
+        bingo_between(
+            pool,
+            10,
+            "Running",
+            "2026-12-08T00:00:00Z",
+            "2026-12-15T00:00:00Z",
+        )
+        .await;
+        bingo_between(
+            pool,
+            10,
+            "Ended recent",
+            "2026-12-01T00:00:00Z",
+            "2026-12-08T00:00:00Z",
+        )
+        .await;
+        bingo_between(
+            pool,
+            10,
+            "Upcoming near",
+            "2026-12-20T00:00:00Z",
+            "2026-12-27T00:00:00Z",
+        )
+        .await;
+        bingo_between(
+            pool,
+            11,
+            "Other guild",
+            "2026-12-08T00:00:00Z",
+            "2026-12-15T00:00:00Z",
+        )
+        .await;
+    }
+
+    fn names(bingos: &[Bingo]) -> Vec<&str> {
+        bingos.iter().map(|bingo| bingo.name.as_str()).collect()
+    }
+
+    #[test]
+    fn status_changes_exactly_at_the_start_and_the_end() {
+        let bingo = Bingo {
+            id: 1,
+            name: "Test".to_string(),
+            guild_id: 1,
+            starts_at: at("2026-12-03T00:00:00Z"),
+            ends_at: at("2027-01-03T00:00:00Z"),
+            board_rows: 3,
+            board_columns: 3,
+        };
+
+        assert_eq!(
+            bingo.status_at(at("2026-12-02T23:59:59Z")),
+            Status::Upcoming
+        );
+        assert_eq!(bingo.status_at(at("2026-12-03T00:00:00Z")), Status::Running);
+        assert_eq!(bingo.status_at(at("2027-01-02T23:59:59Z")), Status::Running);
+        assert_eq!(bingo.status_at(at("2027-01-03T00:00:00Z")), Status::Ended);
+    }
+
+    #[sqlx::test]
+    async fn list_puts_running_first_then_upcoming_soonest_then_ended_newest(pool: PgPool) {
+        seed_guild_bingos(&pool).await;
+
+        let listed = list_for_guild(&pool, 10, None, now(), 25, 0).await.unwrap();
+
+        assert_eq!(
+            names(&listed),
+            [
+                "Running",
+                "Upcoming near",
+                "Upcoming far",
+                "Ended recent",
+                "Ended old"
+            ]
+        );
+    }
+
+    #[sqlx::test]
+    async fn list_only_includes_the_requested_guild(pool: PgPool) {
+        seed_guild_bingos(&pool).await;
+
+        let other = list_for_guild(&pool, 11, None, now(), 25, 0).await.unwrap();
+
+        assert_eq!(names(&other), ["Other guild"]);
+        assert!(
+            list_for_guild(&pool, 99, None, now(), 25, 0)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(count_for_guild(&pool, 99, None, now()).await.unwrap(), 0);
+    }
+
+    #[sqlx::test]
+    async fn list_and_count_can_filter_by_status(pool: PgPool) {
+        seed_guild_bingos(&pool).await;
+
+        for (status, expected) in [
+            (Status::Running, vec!["Running"]),
+            (Status::Upcoming, vec!["Upcoming near", "Upcoming far"]),
+            (Status::Ended, vec!["Ended recent", "Ended old"]),
+        ] {
+            let listed = list_for_guild(&pool, 10, Some(status), now(), 25, 0)
+                .await
+                .unwrap();
+            assert_eq!(names(&listed), expected);
+            let counted = count_for_guild(&pool, 10, Some(status), now())
+                .await
+                .unwrap();
+            assert_eq!(counted, expected.len() as i64);
+        }
+        assert_eq!(count_for_guild(&pool, 10, None, now()).await.unwrap(), 5);
+    }
+
+    #[sqlx::test]
+    async fn list_pages_keep_the_order(pool: PgPool) {
+        seed_guild_bingos(&pool).await;
+
+        let first = list_for_guild(&pool, 10, None, now(), 2, 0).await.unwrap();
+        let second = list_for_guild(&pool, 10, None, now(), 2, 2).await.unwrap();
+        let third = list_for_guild(&pool, 10, None, now(), 2, 4).await.unwrap();
+
+        assert_eq!(names(&first), ["Running", "Upcoming near"]);
+        assert_eq!(names(&second), ["Upcoming far", "Ended recent"]);
+        assert_eq!(names(&third), ["Ended old"]);
+    }
+
+    #[sqlx::test]
+    async fn a_bingo_ending_exactly_now_is_ended_and_one_starting_now_is_running(pool: PgPool) {
+        bingo_between(
+            &pool,
+            10,
+            "Just ended",
+            "2026-12-03T00:00:00Z",
+            "2026-12-10T12:00:00Z",
+        )
+        .await;
+        bingo_between(
+            &pool,
+            10,
+            "Just started",
+            "2026-12-10T12:00:00Z",
+            "2026-12-17T00:00:00Z",
+        )
+        .await;
+
+        let running = list_for_guild(&pool, 10, Some(Status::Running), now(), 25, 0)
+            .await
+            .unwrap();
+        let ended = list_for_guild(&pool, 10, Some(Status::Ended), now(), 25, 0)
+            .await
+            .unwrap();
+
+        assert_eq!(names(&running), ["Just started"]);
+        assert_eq!(names(&ended), ["Just ended"]);
+    }
+
+    #[sqlx::test]
+    async fn find_by_name_ignores_case_and_is_scoped_to_the_guild(pool: PgPool) {
+        let created = bingo_between(
+            &pool,
+            10,
+            "Winter Bingo",
+            "2026-12-03T00:00:00Z",
+            "2027-01-03T00:00:00Z",
+        )
+        .await;
+
+        let found = find_by_name(&pool, 10, "  winter BINGO ").await.unwrap();
+
+        assert_eq!(found, Some(created));
+        assert!(
+            find_by_name(&pool, 11, "Winter Bingo")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(find_by_name(&pool, 10, "Nope").await.unwrap().is_none());
+    }
+
+    #[sqlx::test]
+    async fn names_matching_searches_only_this_guild(pool: PgPool) {
+        seed_guild_bingos(&pool).await;
+
+        let upcoming = names_matching(&pool, 10, "UP", 25).await.unwrap();
+        let everything = names_matching(&pool, 10, "", 3).await.unwrap();
+
+        assert_eq!(upcoming, ["Upcoming far", "Upcoming near"]);
+        assert_eq!(everything.len(), 3);
+        assert!(
+            names_matching(&pool, 11, "running", 25)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[sqlx::test]
+    async fn stats_of_an_empty_bingo_are_all_zero(pool: PgPool) {
+        let bingo = bingo_between(
+            &pool,
+            10,
+            "Empty",
+            "2026-12-03T00:00:00Z",
+            "2027-01-03T00:00:00Z",
+        )
+        .await;
+
+        let counted = stats(&pool, bingo.id).await.unwrap();
+
+        assert_eq!(
+            counted,
+            BingoStats {
+                participants: 0,
+                linked_players: 0,
+                teams: 0,
+                tiles: 0
+            }
+        );
+    }
+
+    #[sqlx::test]
+    async fn stats_count_participants_links_teams_and_tiles_for_that_bingo_only(pool: PgPool) {
+        let bingo = bingo_between(
+            &pool,
+            10,
+            "Busy",
+            "2026-12-03T00:00:00Z",
+            "2027-01-03T00:00:00Z",
+        )
+        .await;
+        let other = bingo_between(
+            &pool,
+            10,
+            "Other",
+            "2026-12-03T00:00:00Z",
+            "2027-01-03T00:00:00Z",
+        )
+        .await;
+
+        for (discord_id, bingo_id, name) in [
+            (1, bingo.id, Some("Example")),
+            (2, bingo.id, None),
+            (1, other.id, Some("Example")),
+        ] {
+            sqlx::query(
+                "INSERT INTO pvm_bingo.bingo_participants (discord_id, bingo_id, runescape_name)
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(discord_id)
+            .bind(bingo_id)
+            .bind(name)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query("INSERT INTO pvm_bingo.teams (bingo_id, name) VALUES ($1, 'Red'), ($1, 'Blue'), ($2, 'Red')")
+            .bind(bingo.id)
+            .bind(other.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let item_id: i64 = sqlx::query_scalar(
+            "INSERT INTO pvm_bingo.items (name) VALUES ('Example item') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pvm_bingo.tiles (bingo_id, row, col, item_id, count_mode, required_count)
+             VALUES ($1, 0, 0, $3, 'total', 1), ($1, 0, 1, $3, 'total', 1), ($2, 0, 0, $3, 'total', 1)",
+        )
+        .bind(bingo.id)
+        .bind(other.id)
+        .bind(item_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let counted = stats(&pool, bingo.id).await.unwrap();
+
+        assert_eq!(
+            counted,
+            BingoStats {
+                participants: 2,
+                linked_players: 1,
+                teams: 2,
+                tiles: 2
+            }
+        );
     }
 
     async fn participant_signed_up_at(pool: &PgPool, signed_up: &str) -> i64 {

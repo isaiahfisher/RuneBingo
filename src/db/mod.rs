@@ -2,6 +2,7 @@ pub mod bingos;
 pub mod drops;
 pub mod item_sets;
 pub mod items;
+pub mod status;
 
 #[cfg(test)]
 mod schema_tests;
@@ -54,7 +55,7 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::contains_pattern;
+    use super::*;
 
     #[test]
     fn wraps_the_search_in_wildcards() {
