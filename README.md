@@ -65,6 +65,47 @@ Shows the details of one bingo on this server. Anyone can use it, and the reply 
 
 The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams, and how many tiles are placed out of the board's total cells.
 
+### `/bingo join`
+
+Signs you up to a bingo and tries to link your RuneScape name. Anyone can use it, and the reply is private.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo to join. Suggestions from this server's bingos appear as you type. |
+| `rsn` | Optional. Your RuneScape name. If you leave it out, your server name is tried instead: your nickname on this server, or else your Discord display name. |
+
+How the name is chosen and checked:
+
+- A typed `rsn` is always used as given. If it cannot be a RuneScape name, nothing is guessed in its place.
+- Underscores count as spaces and extra spaces are removed. A name is 1 to 12 characters of letters, digits, spaces and hyphens.
+- The name is looked up with the RuneScape API. It is linked **only if that player exists and has a visible Event Log**. A name that fails the check is never stored.
+- The lookup can take a few seconds, so the bot shows "thinking" first.
+
+What you see afterwards:
+
+- **A green "You're in!"** when the name was found and linked. If your server name was used, the reply says so.
+- **An orange warning** when you are signed up but no name was linked, because the player was not found, the name belongs to someone else in this bingo, the RuneScape API did not answer, or your server name cannot be a RuneScape name. The warning tells you to run `/bingo link` with your exact name, and reminds you that drops will not count until a name is linked. If the API was simply unavailable, it says that, and does not suggest your name was wrong.
+
+Other rules:
+
+- You can join each bingo once. Joining again tells you whether a name is linked.
+- A bingo that has already ended cannot be joined.
+- Drops are counted from the moment you join, not from the start of the bingo.
+- You can only sign yourself up.
+
+### `/bingo link`
+
+Links your RuneScape name to a bingo you have joined, or replaces the name you linked before. Anyone who has joined can use it, and the reply is private.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo you joined. Suggestions appear as you type. |
+| `name` | Your exact RuneScape name. |
+
+The name is cleaned and checked the same way as in `/bingo join`, and is linked only if the player exists and has a visible Event Log. If the check fails, nothing is changed and your current name stays. Each name can be linked by one person per bingo, ignoring upper and lower case. The command fails with a message if you have not joined the bingo yet or it has ended.
+
+If a name stops working, for example after a RuneScape name change, run `/bingo link` again with the new one. The RuneScape API does not report name changes, so the bot cannot tell on its own.
+
 ### `/itemset list`
 
 Lists the shared item sets, ten to a page, with each set's name and number of items. Anyone can use it, and the reply is private.

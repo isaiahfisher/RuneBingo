@@ -3,6 +3,7 @@ use poise::serenity_prelude as serenity;
 use serenity::{AutocompleteChoice, CreateAutocompleteResponse, CreateEmbed, CreateEmbedFooter};
 
 use crate::commands::pagination::{PageView, page_count, paged_reply};
+use crate::commands::signup::{join, link};
 use crate::db::bingos::{self, Bingo, BingoStats, CreateOutcome, NewBingo};
 use crate::db::status::Status;
 use crate::state::{Context, Error};
@@ -91,7 +92,7 @@ fn info_embed(bingo: &Bingo, stats: &BingoStats, now: DateTime<Utc>) -> CreateEm
 }
 
 /// The guild the command ran in, as the signed integer the database stores.
-fn guild_id_of(ctx: Context<'_>) -> Result<i64, Error> {
+pub(crate) fn guild_id_of(ctx: Context<'_>) -> Result<i64, Error> {
     let guild_id = ctx
         .guild_id()
         .ok_or_else(|| anyhow::anyhow!("command ran outside a guild"))?;
@@ -99,7 +100,10 @@ fn guild_id_of(ctx: Context<'_>) -> Result<i64, Error> {
 }
 
 /// Suggests the names of this server's bingos that contain what the user has typed so far.
-async fn autocomplete_bingo_name(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
+pub(crate) async fn autocomplete_bingo_name(
+    ctx: Context<'_>,
+    partial: &str,
+) -> CreateAutocompleteResponse {
     let Ok(guild_id) = guild_id_of(ctx) else {
         return CreateAutocompleteResponse::new();
     };
@@ -179,7 +183,7 @@ fn build_new_bingo(
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("create", "list", "info"),
+    subcommands("create", "list", "info", "join", "link"),
     subcommand_required
 )]
 pub async fn bingo(_ctx: Context<'_>) -> Result<(), Error> {

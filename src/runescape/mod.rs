@@ -1,4 +1,5 @@
 pub mod events;
+pub mod names;
 
 use std::time::Duration;
 

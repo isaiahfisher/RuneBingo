@@ -3,6 +3,7 @@ mod itemset;
 mod itemset_build;
 mod pagination;
 mod ping;
+mod signup;
 
 use poise::serenity_prelude as serenity;
 
