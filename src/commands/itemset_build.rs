@@ -8,7 +8,7 @@ use serenity::{
     CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, InputTextStyle,
 };
 
-use super::pagination::{clamp_page, page_count};
+use crate::commands::pagination::{clamp_page, page_count};
 use crate::db::item_sets::{self, CreateOutcome};
 use crate::db::items::{self, Item};
 use crate::state::{Context, Error};

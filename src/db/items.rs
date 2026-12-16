@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use sqlx::PgPool;
 
+use crate::db::contains_pattern;
 use crate::runescape::events::clean_item_name;
 
 /// Returns the ID of the item with the given name, creating the item if it does not exist.
@@ -53,7 +54,7 @@ pub async fn search(pool: &PgPool, search: &str, limit: i64, offset: i64) -> Res
          ORDER BY LOWER(name), id
          LIMIT $2 OFFSET $3",
     )
-    .bind(super::contains_pattern(search))
+    .bind(contains_pattern(search))
     .bind(limit)
     .bind(offset)
     .fetch_all(pool)
@@ -67,7 +68,7 @@ pub async fn search(pool: &PgPool, search: &str, limit: i64, offset: i64) -> Res
 /// Returns an error if the query fails.
 pub async fn count_matching(pool: &PgPool, search: &str) -> Result<i64> {
     sqlx::query_scalar("SELECT COUNT(*) FROM pvm_bingo.items WHERE name ILIKE $1")
-        .bind(super::contains_pattern(search))
+        .bind(contains_pattern(search))
         .fetch_one(pool)
         .await
         .with_context(|| format!("failed to count items for {search:?}"))

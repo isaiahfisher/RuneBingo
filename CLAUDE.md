@@ -27,6 +27,8 @@ Discord bot, written in Rust, for managing RuneScape 3 PvM bingo events. It talk
 
 ## Conventions
 - Comments: docblocks (`///`) on structs, enums, traits and functions only. No inline, block or section comments, TODOs or "why" notes. Docblocks must say something the signature doesn't.
+- Imports: use absolute `crate::` paths (`use crate::db::status::Status;`), not relative `super::` or `self::` paths. The one exception is `use super::*;` inside a `#[cfg(test)]` module, which reaches the code under test.
+- Shared types, such as enums used by more than one layer, live in their own module and are imported from there. Do not re-export them from another module with `pub use`.
 - Return `anyhow::Result` in application code. Avoid `unwrap()` and `expect()` outside tests and startup.
 - Secrets live in `.env`, which is git-ignored. Keep `.env.example` up to date.
 - Slash commands register per-guild in development (via a dev guild id env var) and globally in production.

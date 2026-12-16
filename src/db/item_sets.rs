@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, bail};
 use sqlx::PgPool;
 
-use super::contains_pattern;
-use super::items::Item;
+use crate::db::contains_pattern;
+use crate::db::items::Item;
 
 /// An item set with the number of items it holds, as shown in listings.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]

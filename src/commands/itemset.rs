@@ -1,8 +1,8 @@
 use poise::serenity_prelude as serenity;
 use serenity::{AutocompleteChoice, CreateAutocompleteResponse, CreateEmbed};
 
-use super::itemset_build::build;
-use super::pagination::{PageView, page_count, paged_reply};
+use crate::commands::itemset_build::build;
+use crate::commands::pagination::{PageView, page_count, paged_reply};
 use crate::db::item_sets::{self, ItemSetSummary};
 use crate::db::items::Item;
 use crate::state::{Context, Error};
