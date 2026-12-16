@@ -1,0 +1,216 @@
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+
+use crate::db::bingos::{self, CreateOutcome, NewBingo};
+use crate::state::{Context, Error};
+
+const MAX_NAME_CHARS: usize = 100;
+
+/// Parses a `YYYY-MM-DD` date as midnight UTC, which is RuneScape's daily reset.
+///
+/// Bingos start and end at reset, so a date alone is enough to place them in time.
+fn reset_on(input: &str) -> Result<DateTime<Utc>, String> {
+    let date = NaiveDate::parse_from_str(input.trim(), "%Y-%m-%d").map_err(|_| {
+        format!(
+            "`{}` is not a date. Use the form YYYY-MM-DD, like 2026-12-03.",
+            input.trim()
+        )
+    })?;
+    Ok(date.and_time(NaiveTime::MIN).and_utc())
+}
+
+/// Checks the `/bingo create` input and turns it into a [`NewBingo`].
+///
+/// The end date is exclusive: the bingo ends at 00:00 UTC on that day. A start date earlier than
+/// today (UTC) is refused; starting today is allowed. Errors are written for the person who ran
+/// the command, so they can be shown as they are.
+fn build_new_bingo(
+    guild_id: i64,
+    name: &str,
+    start: &str,
+    end: &str,
+    board_rows: i32,
+    board_columns: i32,
+    now: DateTime<Utc>,
+) -> Result<NewBingo, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+        return Err(format!(
+            "The name must be between 1 and {MAX_NAME_CHARS} characters."
+        ));
+    }
+
+    if board_rows < 1 || board_columns < 1 {
+        return Err("The board needs at least 1 row and 1 column.".to_string());
+    }
+
+    let starts_at = reset_on(start)?;
+    let ends_at = reset_on(end)?;
+
+    if starts_at.date_naive() < now.date_naive() {
+        return Err("The start date is in the past.".to_string());
+    }
+    if ends_at <= starts_at {
+        return Err("The end date must be after the start date.".to_string());
+    }
+
+    Ok(NewBingo {
+        guild_id,
+        name: name.to_string(),
+        starts_at,
+        ends_at,
+        board_rows,
+        board_columns,
+    })
+}
+
+/// Manage bingos on this server.
+#[poise::command(slash_command, guild_only, subcommands("create"), subcommand_required)]
+pub async fn bingo(_ctx: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
+/// Creates a bingo that runs from one daily reset to another.
+///
+/// Dates are `YYYY-MM-DD` and always mean 00:00 UTC, RuneScape's reset. The bingo ends at the
+/// start of the end date. The reply shows both times in each reader's own timezone.
+#[poise::command(slash_command, guild_only, required_permissions = "MANAGE_GUILD")]
+pub async fn create(
+    ctx: Context<'_>,
+    #[description = "Name of the bingo, unique on this server"] name: String,
+    #[description = "First day, as YYYY-MM-DD (starts at reset, 00:00 UTC)"] start: String,
+    #[description = "End day, as YYYY-MM-DD (ends at reset, 00:00 UTC)"] end: String,
+    #[description = "Number of board rows"]
+    #[min = 1]
+    rows: i32,
+    #[description = "Number of board columns"]
+    #[min = 1]
+    columns: i32,
+) -> Result<(), Error> {
+    let guild_id = ctx
+        .guild_id()
+        .ok_or_else(|| anyhow::anyhow!("create ran outside a guild"))?;
+    let guild_id = i64::try_from(guild_id.get())?;
+
+    let new = match build_new_bingo(guild_id, &name, &start, &end, rows, columns, Utc::now()) {
+        Ok(new) => new,
+        Err(message) => {
+            ctx.send(
+                poise::CreateReply::default()
+                    .content(message)
+                    .ephemeral(true),
+            )
+            .await?;
+            return Ok(());
+        }
+    };
+
+    match bingos::create(&ctx.data().db, &new).await? {
+        CreateOutcome::Created(bingo) => {
+            ctx.say(format!(
+                "Created **{}**: {} rows x {} columns.\nStarts <t:{}:F> and ends <t:{}:F>.",
+                bingo.name,
+                bingo.board_rows,
+                bingo.board_columns,
+                bingo.starts_at.timestamp(),
+                bingo.ends_at.timestamp(),
+            ))
+            .await?;
+        }
+        CreateOutcome::NameTaken => {
+            ctx.send(
+                poise::CreateReply::default()
+                    .content(format!(
+                        "This server already has a bingo named **{}**.",
+                        new.name
+                    ))
+                    .ephemeral(true),
+            )
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now() -> DateTime<Utc> {
+        "2026-12-01T15:30:00Z".parse().unwrap()
+    }
+
+    fn build(name: &str, start: &str, end: &str) -> Result<NewBingo, String> {
+        build_new_bingo(7, name, start, end, 3, 4, now())
+    }
+
+    #[test]
+    fn dates_become_midnight_utc() {
+        let bingo = build("Winter", "2026-12-03", "2027-01-03").unwrap();
+
+        assert_eq!(
+            bingo.starts_at,
+            "2026-12-03T00:00:00Z".parse::<DateTime<Utc>>().unwrap()
+        );
+        assert_eq!(
+            bingo.ends_at,
+            "2027-01-03T00:00:00Z".parse::<DateTime<Utc>>().unwrap()
+        );
+        assert_eq!(
+            (bingo.guild_id, bingo.board_rows, bingo.board_columns),
+            (7, 3, 4)
+        );
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_trimmed_from_the_name_and_dates() {
+        let bingo = build("  Winter  ", " 2026-12-03 ", " 2027-01-03 ").unwrap();
+        assert_eq!(bingo.name, "Winter");
+    }
+
+    #[test]
+    fn a_malformed_date_names_the_expected_form() {
+        let message = build("Winter", "12/03/2026", "2027-01-03").unwrap_err();
+        assert!(message.contains("YYYY-MM-DD"));
+        assert!(build("Winter", "2026-12-33", "2027-01-03").is_err());
+        assert!(build("Winter", "2026-12-03", "").is_err());
+    }
+
+    #[test]
+    fn starting_today_is_allowed_but_yesterday_is_not() {
+        assert!(build("Winter", "2026-12-01", "2026-12-08").is_ok());
+        assert!(build("Winter", "2026-11-30", "2026-12-08").is_err());
+    }
+
+    #[test]
+    fn the_end_must_be_after_the_start() {
+        assert!(build("Winter", "2026-12-03", "2026-12-03").is_err());
+        assert!(build("Winter", "2026-12-03", "2026-12-02").is_err());
+        assert!(build("Winter", "2026-12-03", "2026-12-04").is_ok());
+    }
+
+    #[test]
+    fn the_name_must_be_present_and_not_too_long() {
+        assert!(build("   ", "2026-12-03", "2026-12-10").is_err());
+        assert!(build(&"x".repeat(100), "2026-12-03", "2026-12-10").is_ok());
+        assert!(build(&"x".repeat(101), "2026-12-03", "2026-12-10").is_err());
+    }
+
+    #[test]
+    fn the_board_needs_at_least_one_row_and_column() {
+        let result = |rows, columns| {
+            build_new_bingo(
+                7,
+                "Winter",
+                "2026-12-03",
+                "2026-12-10",
+                rows,
+                columns,
+                now(),
+            )
+        };
+        assert!(result(0, 3).is_err());
+        assert!(result(3, 0).is_err());
+        assert!(result(1, 1).is_ok());
+    }
+}

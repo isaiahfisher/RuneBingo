@@ -2,6 +2,71 @@ use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
+/// A bingo as stored in the database.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Bingo {
+    pub id: i64,
+    pub name: String,
+    pub guild_id: i64,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub board_rows: i32,
+    pub board_columns: i32,
+}
+
+/// The values needed to create a bingo.
+///
+/// The database enforces the same rules as the checks in the command layer (trimmed name of
+/// 1-100 characters, positive board size, end after start), so a value that skips validation is
+/// rejected by Postgres with an error and not stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBingo {
+    pub guild_id: i64,
+    pub name: String,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub board_rows: i32,
+    pub board_columns: i32,
+}
+
+/// The result of trying to create a bingo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateOutcome {
+    Created(Bingo),
+    NameTaken,
+}
+
+/// Creates a bingo, unless the guild already has one with the same name (ignoring case).
+///
+/// A name clash is an expected outcome, not an error, so callers can tell the user instead of
+/// reporting a failure.
+///
+/// # Errors
+/// Returns an error if the query fails, including when a value breaks a table constraint.
+pub async fn create(pool: &PgPool, new: &NewBingo) -> Result<CreateOutcome> {
+    let created = sqlx::query_as::<_, Bingo>(
+        "INSERT INTO pvm_bingo.bingos
+             (name, guild_id, starts_at, ends_at, board_rows, board_columns)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (guild_id, (LOWER(name))) DO NOTHING
+         RETURNING id, name, guild_id, starts_at, ends_at, board_rows, board_columns",
+    )
+    .bind(&new.name)
+    .bind(new.guild_id)
+    .bind(new.starts_at)
+    .bind(new.ends_at)
+    .bind(new.board_rows)
+    .bind(new.board_columns)
+    .fetch_optional(pool)
+    .await
+    .with_context(|| format!("failed to create bingo {:?}", new.name))?;
+
+    Ok(match created {
+        Some(bingo) => CreateOutcome::Created(bingo),
+        None => CreateOutcome::NameTaken,
+    })
+}
+
 /// The period during which a participant's drops count.
 ///
 /// It starts at the later of the bingo's start time and the moment the participant signed up,
@@ -59,6 +124,62 @@ mod tests {
             starts_at: at("2026-12-01T00:00:00Z"),
             ends_at: at("2026-12-08T00:00:00Z"),
         }
+    }
+
+    fn new_bingo(guild_id: i64, name: &str) -> NewBingo {
+        NewBingo {
+            guild_id,
+            name: name.to_string(),
+            starts_at: at("2026-12-03T00:00:00Z"),
+            ends_at: at("2027-01-03T00:00:00Z"),
+            board_rows: 3,
+            board_columns: 5,
+        }
+    }
+
+    #[sqlx::test]
+    async fn create_returns_the_stored_bingo(pool: PgPool) {
+        let outcome = create(&pool, &new_bingo(10, "Winter Bingo")).await.unwrap();
+
+        let CreateOutcome::Created(bingo) = outcome else {
+            panic!("expected the bingo to be created");
+        };
+        assert_eq!(bingo.name, "Winter Bingo");
+        assert_eq!(bingo.guild_id, 10);
+        assert_eq!(bingo.starts_at, at("2026-12-03T00:00:00Z"));
+        assert_eq!(bingo.ends_at, at("2027-01-03T00:00:00Z"));
+        assert_eq!((bingo.board_rows, bingo.board_columns), (3, 5));
+    }
+
+    #[sqlx::test]
+    async fn a_name_clash_in_the_same_guild_is_reported_not_created(pool: PgPool) {
+        create(&pool, &new_bingo(10, "Winter Bingo")).await.unwrap();
+
+        let outcome = create(&pool, &new_bingo(10, "winter bingo")).await.unwrap();
+
+        assert_eq!(outcome, CreateOutcome::NameTaken);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pvm_bingo.bingos")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[sqlx::test]
+    async fn the_same_name_is_allowed_in_another_guild(pool: PgPool) {
+        create(&pool, &new_bingo(10, "Winter Bingo")).await.unwrap();
+
+        let outcome = create(&pool, &new_bingo(11, "Winter Bingo")).await.unwrap();
+
+        assert!(matches!(outcome, CreateOutcome::Created(_)));
+    }
+
+    #[sqlx::test]
+    async fn a_value_that_breaks_a_constraint_is_an_error(pool: PgPool) {
+        let mut bingo = new_bingo(10, "Backwards");
+        bingo.ends_at = bingo.starts_at;
+
+        assert!(create(&pool, &bingo).await.is_err());
     }
 
     async fn participant_signed_up_at(pool: &PgPool, signed_up: &str) -> i64 {
