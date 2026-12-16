@@ -1,4 +1,7 @@
 mod bingo;
+mod itemset;
+mod itemset_build;
+mod pagination;
 mod ping;
 
 use poise::serenity_prelude as serenity;
@@ -7,7 +10,7 @@ use crate::state::{Data, Error};
 
 /// Returns every slash command the bot exposes, for registration with poise.
 pub fn all() -> Vec<poise::Command<Data, Error>> {
-    vec![ping::ping(), bingo::bingo()]
+    vec![ping::ping(), bingo::bingo(), itemset::itemset()]
 }
 
 /// Registers the slash commands with Discord.
