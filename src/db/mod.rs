@@ -2,6 +2,9 @@ pub mod bingos;
 pub mod drops;
 pub mod items;
 
+#[cfg(test)]
+mod schema_tests;
+
 use anyhow::{Context, Result};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 

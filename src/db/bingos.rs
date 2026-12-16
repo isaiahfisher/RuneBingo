@@ -63,8 +63,8 @@ mod tests {
 
     async fn participant_signed_up_at(pool: &PgPool, signed_up: &str) -> i64 {
         let bingo_id: i64 = sqlx::query_scalar(
-            "INSERT INTO pvm_bingo.bingos (name, guild_id, starts_at, ends_at)
-             VALUES ('Test Bingo', 1, '2026-12-01T00:00:00Z', '2026-12-08T00:00:00Z')
+            "INSERT INTO pvm_bingo.bingos (name, guild_id, starts_at, ends_at, board_rows, board_columns)
+             VALUES ('Test Bingo', 1, '2026-12-01T00:00:00Z', '2026-12-08T00:00:00Z', 3, 3)
              ON CONFLICT (guild_id, (LOWER(name))) DO UPDATE SET name = pvm_bingo.bingos.name
              RETURNING id",
         )
