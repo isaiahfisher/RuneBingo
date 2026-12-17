@@ -103,8 +103,8 @@ fn payment_line(bingo: &Bingo, participant: &Participant) -> String {
         .runescape_name
         .as_deref()
         .unwrap_or("no name linked");
-    let status = match participant.paid_at {
-        Some(paid_at) => format!("Paid <t:{}:d>", paid_at.timestamp()),
+    let status = match participant.payment() {
+        Some(payment) => format!("Paid <t:{}:d>", payment.at.timestamp()),
         None => "Unpaid".to_string(),
     };
 
@@ -262,17 +262,11 @@ mod tests {
 
     fn participant(is_clan_member: bool, name: Option<&str>, paid: bool) -> Participant {
         Participant {
-            id: 1,
-            bingo_id: 1,
-            discord_id: 42,
             runescape_name: name.map(str::to_string),
-            created_at: at("2026-12-03T00:00:00Z"),
             is_clan_member,
             paid_at: paid.then(|| at("2026-12-04T00:00:00Z")),
             paid_by: paid.then_some(99),
-            removed_at: None,
-            removed_by: None,
-            rejoined_at: None,
+            ..crate::test_support::participant()
         }
     }
 

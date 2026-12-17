@@ -30,7 +30,40 @@ pub struct Participant {
     pub rejoined_at: Option<DateTime<Utc>>,
 }
 
+/// When and by whom a participant's entry fee was marked as paid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Payment {
+    pub at: DateTime<Utc>,
+    pub by: i64,
+}
+
+/// When and by whom a participant was removed from a bingo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Removal {
+    pub at: DateTime<Utc>,
+    pub by: i64,
+}
+
 impl Participant {
+    /// The payment record, or `None` while the fee is unpaid.
+    ///
+    /// Reads the paired `paid_at` and `paid_by` columns as one value, so callers cannot see one
+    /// set without the other.
+    pub fn payment(&self) -> Option<Payment> {
+        Some(Payment {
+            at: self.paid_at?,
+            by: self.paid_by?,
+        })
+    }
+
+    /// The removal record, or `None` while the participant is active.
+    pub fn removal(&self) -> Option<Removal> {
+        Some(Removal {
+            at: self.removed_at?,
+            by: self.removed_by?,
+        })
+    }
+
     /// Whether an admin has removed this participant from the bingo.
     pub fn is_removed(&self) -> bool {
         self.removed_at.is_some()

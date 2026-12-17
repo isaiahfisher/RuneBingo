@@ -44,8 +44,8 @@ fn remove_message(
             "{who} was already removed from **{}**{}. Nothing was changed. Set `delete_drops` to delete their {}.",
             bingo.name,
             participant
-                .removed_at
-                .map(|at| format!(" on <t:{}:F>", at.timestamp()))
+                .removal()
+                .map(|removal| format!(" on <t:{}:F>", removal.at.timestamp()))
                 .unwrap_or_default(),
             plural(kept_drops, "drop")
         ),
@@ -53,8 +53,8 @@ fn remove_message(
             "{who} was already removed from **{}**{}. Deleted their {}.",
             bingo.name,
             participant
-                .removed_at
-                .map(|at| format!(" on <t:{}:F>", at.timestamp()))
+                .removal()
+                .map(|removal| format!(" on <t:{}:F>", removal.at.timestamp()))
                 .unwrap_or_default(),
             plural(outcome.drops_deleted as i64, "drop")
         ),
@@ -276,17 +276,11 @@ mod tests {
 
     fn participant(paid: bool, removed: bool) -> Participant {
         Participant {
-            id: 1,
-            bingo_id: 1,
-            discord_id: 42,
-            runescape_name: None,
-            created_at: at("2026-12-03T00:00:00Z"),
-            is_clan_member: false,
             paid_at: paid.then(|| at("2026-12-04T00:00:00Z")),
             paid_by: paid.then_some(99),
             removed_at: removed.then(|| at("2026-12-10T00:00:00Z")),
             removed_by: removed.then_some(99),
-            rejoined_at: None,
+            ..crate::test_support::participant()
         }
     }
 

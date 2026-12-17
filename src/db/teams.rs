@@ -73,9 +73,7 @@ pub async fn create(pool: &PgPool, bingo_id: i64, name: &str) -> Result<CreateOu
 
     match result {
         Ok(team) => Ok(CreateOutcome::Created(team)),
-        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-            Ok(CreateOutcome::NameTaken)
-        }
+        Err(error) if crate::db::is_unique_violation(&error) => Ok(CreateOutcome::NameTaken),
         Err(error) => Err(error)
             .with_context(|| format!("failed to create team {name:?} in bingo {bingo_id}")),
     }
@@ -310,9 +308,7 @@ pub async fn rename(pool: &PgPool, team_id: i64, new_name: &str) -> Result<Renam
     match result {
         Ok(done) if done.rows_affected() == 1 => Ok(RenameOutcome::Renamed),
         Ok(_) => Ok(RenameOutcome::NotFound),
-        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-            Ok(RenameOutcome::NameTaken)
-        }
+        Err(error) if crate::db::is_unique_violation(&error) => Ok(RenameOutcome::NameTaken),
         Err(error) => Err(error).with_context(|| format!("failed to rename team {team_id}")),
     }
 }
@@ -363,17 +359,7 @@ pub async fn delete(pool: &PgPool, team_id: i64) -> Result<DeleteOutcome> {
 mod tests {
     use super::*;
     use crate::db::participants::{self, JoinOutcome};
-
-    async fn bingo(pool: &PgPool, name: &str) -> i64 {
-        sqlx::query_scalar(
-            "INSERT INTO pvm_bingo.bingos (name, guild_id, starts_at, ends_at, board_rows, board_columns)
-             VALUES ($1, 1, '2026-12-01T00:00:00Z', '2027-01-08T00:00:00Z', 3, 3) RETURNING id",
-        )
-        .bind(name)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-    }
+    use crate::test_support::insert_bingo;
 
     async fn player(pool: &PgPool, bingo_id: i64, discord_id: i64) -> i64 {
         let JoinOutcome::Joined(participant) =
@@ -395,7 +381,7 @@ mod tests {
 
     #[sqlx::test]
     async fn a_created_team_can_be_found_ignoring_case(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let created = team(&pool, bingo_id, "Red Dragons").await;
 
         let found = find_by_name(&pool, bingo_id, "  red DRAGONS ")
@@ -407,8 +393,8 @@ mod tests {
 
     #[sqlx::test]
     async fn a_name_clash_in_one_bingo_is_reported_but_other_bingos_may_reuse_it(pool: PgPool) {
-        let winter = bingo(&pool, "Winter").await;
-        let summer = bingo(&pool, "Summer").await;
+        let winter = insert_bingo(&pool, "Winter").await;
+        let summer = insert_bingo(&pool, "Summer").await;
         team(&pool, winter, "Red Dragons").await;
 
         assert_eq!(
@@ -428,7 +414,7 @@ mod tests {
 
     #[sqlx::test]
     async fn assigning_moves_a_player_between_teams(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let red = team(&pool, bingo_id, "Red").await;
         let blue = team(&pool, bingo_id, "Blue").await;
         let id = player(&pool, bingo_id, 1).await;
@@ -442,8 +428,8 @@ mod tests {
 
     #[sqlx::test]
     async fn a_team_from_another_bingo_is_refused(pool: PgPool) {
-        let winter = bingo(&pool, "Winter").await;
-        let summer = bingo(&pool, "Summer").await;
+        let winter = insert_bingo(&pool, "Winter").await;
+        let summer = insert_bingo(&pool, "Summer").await;
         let foreign = team(&pool, summer, "Red").await;
         let id = player(&pool, winter, 1).await;
 
@@ -453,7 +439,7 @@ mod tests {
 
     #[sqlx::test]
     async fn unassigning_reports_whether_anything_changed(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let red = team(&pool, bingo_id, "Red").await;
         let id = player(&pool, bingo_id, 1).await;
         assign(&pool, id, red.id).await.unwrap();
@@ -465,7 +451,7 @@ mod tests {
 
     #[sqlx::test]
     async fn members_are_listed_per_team_with_removed_ones_marked(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let red = team(&pool, bingo_id, "Red").await;
         let blue = team(&pool, bingo_id, "Blue").await;
         let first = player(&pool, bingo_id, 1).await;
@@ -492,7 +478,7 @@ mod tests {
 
     #[sqlx::test]
     async fn players_without_a_team_are_counted_and_removed_ones_are_not(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let red = team(&pool, bingo_id, "Red").await;
         let first = player(&pool, bingo_id, 1).await;
         player(&pool, bingo_id, 2).await;
@@ -508,7 +494,7 @@ mod tests {
 
     #[sqlx::test]
     async fn teams_list_alphabetically_and_page(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         for name in ["gamma", "Alpha", "beta"] {
             team(&pool, bingo_id, name).await;
         }
@@ -524,8 +510,8 @@ mod tests {
 
     #[sqlx::test]
     async fn names_matching_searches_only_this_bingo(pool: PgPool) {
-        let winter = bingo(&pool, "Winter").await;
-        let summer = bingo(&pool, "Summer").await;
+        let winter = insert_bingo(&pool, "Winter").await;
+        let summer = insert_bingo(&pool, "Summer").await;
         team(&pool, winter, "Red Dragons").await;
         team(&pool, winter, "Blue Wolves").await;
         team(&pool, summer, "Red Foxes").await;
@@ -537,7 +523,7 @@ mod tests {
 
     #[sqlx::test]
     async fn renaming_reports_a_clash_and_a_missing_team(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let red = team(&pool, bingo_id, "Red").await;
         team(&pool, bingo_id, "Blue").await;
 
@@ -561,7 +547,7 @@ mod tests {
 
     #[sqlx::test]
     async fn a_team_with_members_is_not_deleted_but_an_empty_one_is(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let red = team(&pool, bingo_id, "Red").await;
         let id = player(&pool, bingo_id, 1).await;
         assign(&pool, id, red.id).await.unwrap();
@@ -581,7 +567,7 @@ mod tests {
 
     #[sqlx::test]
     async fn a_removed_participant_still_blocks_deleting_their_team(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let red = team(&pool, bingo_id, "Red").await;
         let id = player(&pool, bingo_id, 1).await;
         assign(&pool, id, red.id).await.unwrap();
@@ -597,7 +583,7 @@ mod tests {
 
     #[sqlx::test]
     async fn assigning_reports_how_many_active_players_the_team_has(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let red = team(&pool, bingo_id, "Red").await;
         let first = player(&pool, bingo_id, 1).await;
         let second = player(&pool, bingo_id, 2).await;
@@ -618,7 +604,7 @@ mod tests {
 
     #[sqlx::test]
     async fn a_full_team_refuses_more_players_but_removed_ones_do_not_take_a_place(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         sqlx::query("UPDATE pvm_bingo.bingos SET team_size = 2 WHERE id = $1")
             .bind(bingo_id)
             .execute(&pool)
@@ -648,7 +634,7 @@ mod tests {
 
     #[sqlx::test]
     async fn a_player_already_on_a_full_team_can_be_assigned_to_it_again(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         sqlx::query("UPDATE pvm_bingo.bingos SET team_size = 1 WHERE id = $1")
             .bind(bingo_id)
             .execute(&pool)
@@ -666,7 +652,7 @@ mod tests {
 
     #[sqlx::test]
     async fn teams_over_a_lowered_size_are_counted(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let red = team(&pool, bingo_id, "Red").await;
         let blue = team(&pool, bingo_id, "Blue").await;
         for (discord_id, team_id) in [(1, red.id), (2, red.id), (3, red.id), (4, blue.id)] {

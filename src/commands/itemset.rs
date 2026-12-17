@@ -1,6 +1,7 @@
 use poise::serenity_prelude as serenity;
 use serenity::{AutocompleteChoice, CreateAutocompleteResponse, CreateEmbed};
 
+use crate::commands::common::reply_private;
 use crate::commands::itemset_build::build;
 use crate::commands::pagination::{PageView, page_count, paged_reply};
 use crate::db::item_sets::{self, ItemSetSummary};
@@ -52,12 +53,7 @@ pub async fn list(
     let search = search.unwrap_or_default();
 
     if item_sets::count(pool, &search).await? == 0 {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("No item sets found.")
-                .ephemeral(true),
-        )
-        .await?;
+        reply_private(ctx, "No item sets found.").await?;
         return Ok(());
     }
 
@@ -107,10 +103,9 @@ pub async fn show(
     let pool = &ctx.data().db;
 
     let Some(set) = item_sets::find_by_name(pool, &name).await? else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content(format!("There is no item set named **{}**.", name.trim()))
-                .ephemeral(true),
+        reply_private(
+            ctx,
+            format!("There is no item set named **{}**.", name.trim()),
         )
         .await?;
         return Ok(());

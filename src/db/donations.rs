@@ -101,29 +101,11 @@ pub async fn remove(pool: &PgPool, bingo_id: i64, donation_id: i64) -> Result<Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::bingos::{self, CreateOutcome, NewBingo};
-
-    async fn bingo(pool: &PgPool, name: &str) -> i64 {
-        let new = NewBingo {
-            guild_id: 10,
-            name: name.to_string(),
-            starts_at: "2026-12-03T00:00:00Z".parse().unwrap(),
-            ends_at: "2027-01-03T00:00:00Z".parse().unwrap(),
-            board_rows: 3,
-            board_columns: 3,
-            member_fee: 0,
-            guest_fee: 0,
-            team_size: None,
-        };
-        let CreateOutcome::Created(bingo) = bingos::create(pool, &new).await.unwrap() else {
-            panic!("expected the bingo to be created");
-        };
-        bingo.id
-    }
+    use crate::test_support::insert_bingo;
 
     #[sqlx::test]
     async fn a_donation_is_stored_with_its_donor_and_recorder(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
 
         let donation = add(&pool, bingo_id, Some(42), 5_000_000, 99).await.unwrap();
 
@@ -135,7 +117,7 @@ mod tests {
 
     #[sqlx::test]
     async fn an_anonymous_donation_has_no_donor(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
 
         let donation = add(&pool, bingo_id, None, 1_000, 99).await.unwrap();
 
@@ -144,7 +126,7 @@ mod tests {
 
     #[sqlx::test]
     async fn the_same_donor_can_give_more_than_once(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         add(&pool, bingo_id, Some(42), 1_000, 99).await.unwrap();
         add(&pool, bingo_id, Some(42), 2_000, 99).await.unwrap();
 
@@ -153,7 +135,7 @@ mod tests {
 
     #[sqlx::test]
     async fn zero_and_negative_amounts_are_rejected(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
 
         assert!(add(&pool, bingo_id, None, 0, 99).await.is_err());
         assert!(add(&pool, bingo_id, None, -5, 99).await.is_err());
@@ -166,7 +148,7 @@ mod tests {
 
     #[sqlx::test]
     async fn the_list_is_newest_first_and_pages(pool: PgPool) {
-        let bingo_id = bingo(&pool, "Winter").await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         for amount in [1_000, 2_000, 3_000] {
             add(&pool, bingo_id, None, amount, 99).await.unwrap();
         }
@@ -182,8 +164,8 @@ mod tests {
 
     #[sqlx::test]
     async fn removing_returns_the_donation_and_only_within_its_bingo(pool: PgPool) {
-        let winter = bingo(&pool, "Winter").await;
-        let summer = bingo(&pool, "Summer").await;
+        let winter = insert_bingo(&pool, "Winter").await;
+        let summer = insert_bingo(&pool, "Summer").await;
         let donation = add(&pool, winter, None, 1_000, 99).await.unwrap();
 
         assert_eq!(remove(&pool, summer, donation.id).await.unwrap(), None);

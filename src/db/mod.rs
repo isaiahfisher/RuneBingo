@@ -57,6 +57,13 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
         .context("failed to run database migrations")
 }
 
+/// Whether a query failed because it violated a unique index or constraint.
+///
+/// Callers use this to turn a race on a name or link into a normal outcome instead of an error.
+pub fn is_unique_violation(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database) if database.is_unique_violation())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

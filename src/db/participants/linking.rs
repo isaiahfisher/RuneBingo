@@ -54,9 +54,7 @@ pub async fn link_name(pool: &PgPool, participant_id: i64, name: &str) -> Result
     match result {
         Ok(done) if done.rows_affected() == 1 => Ok(LinkOutcome::Linked),
         Ok(_) => anyhow::bail!("participant {participant_id} does not exist"),
-        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-            Ok(LinkOutcome::NameTaken)
-        }
+        Err(error) if crate::db::is_unique_violation(&error) => Ok(LinkOutcome::NameTaken),
         Err(error) => Err(error)
             .with_context(|| format!("failed to link {name:?} to participant {participant_id}")),
     }

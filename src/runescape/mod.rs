@@ -202,7 +202,10 @@ mod tests {
         let client = RunescapeClient::new().unwrap();
         let url = client.player_events_url("a/b?c#d").unwrap();
 
-        assert_eq!(url.path_segments().unwrap().last(), Some("a%2Fb%3Fc%23d"));
+        assert_eq!(
+            url.path_segments().unwrap().next_back(),
+            Some("a%2Fb%3Fc%23d")
+        );
         assert_eq!(url.query(), None);
         assert_eq!(url.fragment(), None);
     }

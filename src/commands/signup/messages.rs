@@ -334,17 +334,11 @@ mod tests {
 
     fn participant(is_clan_member: bool, paid: bool) -> Participant {
         Participant {
-            id: 1,
-            bingo_id: 1,
             discord_id: 1,
-            runescape_name: None,
-            created_at: "2026-12-03T00:00:00Z".parse().unwrap(),
             is_clan_member,
             paid_at: paid.then(|| "2026-12-04T00:00:00Z".parse().unwrap()),
             paid_by: paid.then_some(99),
-            removed_at: None,
-            removed_by: None,
-            rejoined_at: None,
+            ..crate::test_support::participant()
         }
     }
 

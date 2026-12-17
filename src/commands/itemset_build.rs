@@ -8,6 +8,7 @@ use serenity::{
     CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, InputTextStyle,
 };
 
+use crate::commands::common::reply_private;
 use crate::commands::pagination::{clamp_page, page_count};
 use crate::db::item_sets::{self, CreateOutcome};
 use crate::db::items::{self, Item};
@@ -227,22 +228,12 @@ pub async fn build(
     let name = match clean_set_name(&name) {
         Ok(name) => name,
         Err(message) => {
-            ctx.send(
-                poise::CreateReply::default()
-                    .content(message)
-                    .ephemeral(true),
-            )
-            .await?;
+            reply_private(ctx, message).await?;
             return Ok(());
         }
     };
     if item_sets::find_by_name(pool, &name).await?.is_some() {
-        ctx.send(
-            poise::CreateReply::default()
-                .content(format!("An item set named **{name}** already exists."))
-                .ephemeral(true),
-        )
-        .await?;
+        reply_private(ctx, format!("An item set named **{name}** already exists.")).await?;
         return Ok(());
     }
 

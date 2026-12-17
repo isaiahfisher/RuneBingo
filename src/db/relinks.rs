@@ -157,7 +157,7 @@ pub async fn approve(pool: &PgPool, request_id: i64, admin_id: i64) -> Result<Ap
             .await;
     match linked {
         Ok(_) => {}
-        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+        Err(error) if crate::db::is_unique_violation(&error) => {
             return Ok(ApproveOutcome::NameTaken);
         }
         Err(error) => {
@@ -208,16 +208,7 @@ pub async fn deny(pool: &PgPool, request_id: i64, admin_id: i64) -> Result<bool>
 mod tests {
     use super::*;
     use crate::db::participants::{self, JoinOutcome};
-
-    async fn bingo(pool: &PgPool) -> i64 {
-        sqlx::query_scalar(
-            "INSERT INTO pvm_bingo.bingos (name, guild_id, starts_at, ends_at, board_rows, board_columns)
-             VALUES ('Winter', 1, '2026-12-01T00:00:00Z', '2027-01-08T00:00:00Z', 3, 3) RETURNING id",
-        )
-        .fetch_one(pool)
-        .await
-        .unwrap()
-    }
+    use crate::test_support::insert_bingo;
 
     async fn linked_player(pool: &PgPool, bingo_id: i64, discord_id: i64, name: &str) -> i64 {
         let JoinOutcome::Joined(participant) =
@@ -235,7 +226,7 @@ mod tests {
 
     #[sqlx::test]
     async fn a_request_is_found_with_the_old_and_new_name(pool: PgPool) {
-        let bingo_id = bingo(&pool).await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let id = linked_player(&pool, bingo_id, 1, "Example").await;
 
         request(&pool, id, "Test Player", Some("Example"))
@@ -250,7 +241,7 @@ mod tests {
 
     #[sqlx::test]
     async fn asking_again_replaces_the_open_request(pool: PgPool) {
-        let bingo_id = bingo(&pool).await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let id = linked_player(&pool, bingo_id, 1, "Example").await;
         request(&pool, id, "First Try", Some("Example"))
             .await
@@ -267,7 +258,7 @@ mod tests {
 
     #[sqlx::test]
     async fn approving_changes_the_name_and_closes_the_request(pool: PgPool) {
-        let bingo_id = bingo(&pool).await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let id = linked_player(&pool, bingo_id, 1, "Example").await;
         request(&pool, id, "Test Player", Some("Example"))
             .await
@@ -293,7 +284,7 @@ mod tests {
     async fn approving_a_name_someone_else_took_changes_nothing_and_keeps_the_request(
         pool: PgPool,
     ) {
-        let bingo_id = bingo(&pool).await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let id = linked_player(&pool, bingo_id, 1, "Example").await;
         request(&pool, id, "Test Player", Some("Example"))
             .await
@@ -314,7 +305,7 @@ mod tests {
 
     #[sqlx::test]
     async fn denying_keeps_the_name_and_closes_the_request(pool: PgPool) {
-        let bingo_id = bingo(&pool).await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let id = linked_player(&pool, bingo_id, 1, "Example").await;
         request(&pool, id, "Test Player", Some("Example"))
             .await
@@ -334,7 +325,7 @@ mod tests {
 
     #[sqlx::test]
     async fn a_new_request_can_follow_a_decided_one(pool: PgPool) {
-        let bingo_id = bingo(&pool).await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let id = linked_player(&pool, bingo_id, 1, "Example").await;
         request(&pool, id, "Test Player", Some("Example"))
             .await
@@ -353,7 +344,7 @@ mod tests {
 
     #[sqlx::test]
     async fn the_list_is_oldest_first_pages_and_skips_removed_participants(pool: PgPool) {
-        let bingo_id = bingo(&pool).await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         for (discord_id, name) in [(1, "One"), (2, "Two"), (3, "Three")] {
             let id = linked_player(&pool, bingo_id, discord_id, name).await;
             request(&pool, id, &format!("New {name}"), Some(name))
@@ -378,7 +369,7 @@ mod tests {
 
     #[sqlx::test]
     async fn requests_are_only_listed_for_their_own_bingo(pool: PgPool) {
-        let bingo_id = bingo(&pool).await;
+        let bingo_id = insert_bingo(&pool, "Winter").await;
         let id = linked_player(&pool, bingo_id, 1, "Example").await;
         request(&pool, id, "Test Player", Some("Example"))
             .await
