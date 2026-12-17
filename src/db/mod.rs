@@ -6,6 +6,7 @@ pub mod items;
 pub mod participants;
 pub mod relinks;
 pub mod status;
+pub mod teams;
 
 #[cfg(test)]
 mod schema_tests;

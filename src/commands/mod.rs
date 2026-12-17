@@ -1,7 +1,9 @@
 pub mod access;
 mod bingo;
+mod common;
 mod create_wizard;
 mod donation;
+pub mod errors;
 mod itemset;
 mod itemset_build;
 mod money;
@@ -11,6 +13,7 @@ mod ping;
 mod relink;
 mod remove;
 mod signup;
+mod team;
 
 use poise::serenity_prelude as serenity;
 
@@ -23,6 +26,7 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         bingo::bingo(),
         itemset::itemset(),
         payment::payment(),
+        team::team(),
     ]
 }
 

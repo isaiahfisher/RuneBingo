@@ -96,6 +96,14 @@ The `apps.runescape.com/runemetrics/...` endpoints were scheduled to go offline 
 - Repeats of the same item arrive as separate events with different timestamps, seconds to about a minute apart (three crystal triskelion fragments, two dragon masks one second apart). A count has not been seen.
 - Item and event verbs in `details` vary ("I found", "I looted", "I won", "I got"), another reason the bot reads `text` where it can.
 
+## PvM strength data (checked 2026-12-17)
+
+- The Platform API has no boss kill count endpoint and nothing for combat mastery. The documented modules are Adventurer's Log (Player Data, Player Events) and Hiscores (Instances, Index Lite). Player Data only supports skills and quests.
+- A live Index Lite response from the main hiscores listed 32 activities and no boss kill counts. They were minigames, Dominion Tower, Conquest, RuneScore and clue scroll counts by tier. This contradicts the note above that boss activities carry a kill count, so do not rely on that.
+- Skill levels are available, including the combat skills (Attack, Strength, Defence, Hitpoints, Ranged, Prayer, Magic, Summoning, Necromancy), plus Slayer, Invention and Dungeoneering.
+- Kill counts only appear as Player Events (`rs_plog_npc_kill_count`) in the latest 20 events, so they are partial and batched.
+- Combat mastery would need a source Jagex has not published. Do not scrape HTML pages.
+
 ## Unclear or untested
 
 - The migration guide says Adventurer's Log privacy options are not enforced by the new API, while the Player Events page says hidden players return `PLAYER_NOT_FOUND`. Test against a real account.

@@ -6,22 +6,16 @@ use serenity::{
     CreateInteractionResponse, CreateInteractionResponseMessage,
 };
 
-use crate::commands::bingo::{autocomplete_bingo_name, find_bingo_or_reply};
+use crate::commands::common::{
+    author_id, autocomplete_bingo_name, find_bingo_or_reply, find_participant_or_reply, plural,
+    reply_private,
+};
 use crate::commands::money::format_gp;
-use crate::commands::payment::reply_private;
 use crate::db::bingos::Bingo;
 use crate::db::drops;
-use crate::db::participants::{self, Participant, RemoveOutcome, RestoreOutcome};
+use crate::db::participants::removal::{RemoveOutcome, RestoreOutcome};
+use crate::db::participants::{self, Participant};
 use crate::state::{Context, Error};
-
-/// "1 drop" or "5 drops".
-fn drops_phrase(count: i64) -> String {
-    if count == 1 {
-        "1 drop".to_string()
-    } else {
-        format!("{count} drops")
-    }
-}
 
 /// The reply to `/bingo remove`.
 ///
@@ -39,12 +33,12 @@ fn remove_message(
         (true, false) => format!(
             "Removed {who} from **{}**. Their {} still count, but drops after this moment will not be counted.",
             bingo.name,
-            drops_phrase(kept_drops)
+            plural(kept_drops, "drop")
         ),
         (true, true) => format!(
             "Removed {who} from **{}** and deleted their {}.",
             bingo.name,
-            drops_phrase(outcome.drops_deleted as i64)
+            plural(outcome.drops_deleted as i64, "drop")
         ),
         (false, false) => format!(
             "{who} was already removed from **{}**{}. Nothing was changed. Set `delete_drops` to delete their {}.",
@@ -53,7 +47,7 @@ fn remove_message(
                 .removed_at
                 .map(|at| format!(" on <t:{}:F>", at.timestamp()))
                 .unwrap_or_default(),
-            drops_phrase(kept_drops)
+            plural(kept_drops, "drop")
         ),
         (false, true) => format!(
             "{who} was already removed from **{}**{}. Deleted their {}.",
@@ -62,7 +56,7 @@ fn remove_message(
                 .removed_at
                 .map(|at| format!(" on <t:{}:F>", at.timestamp()))
                 .unwrap_or_default(),
-            drops_phrase(outcome.drops_deleted as i64)
+            plural(outcome.drops_deleted as i64, "drop")
         ),
     };
 
@@ -83,7 +77,7 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
 fn confirm_text(who: &str, bingo_name: &str, drop_count: i64) -> String {
     format!(
         "Remove {who} from **{bingo_name}** and permanently delete their {}? This cannot be undone. Press **Delete and remove** to continue or **Cancel** to leave everything as it is.",
-        drops_phrase(drop_count)
+        plural(drop_count, "drop")
     )
 }
 
@@ -206,38 +200,27 @@ pub async fn remove(
         return Ok(());
     };
     let pool = &ctx.data().db;
-    let player_id = i64::try_from(player.id.get())?;
     let delete_drops = delete_drops.unwrap_or(false);
-
-    let Some(participant) = participants::find(pool, bingo.id, player_id).await? else {
-        return reply_private(
-            ctx,
-            format!("<@{player_id}> has not joined **{}**.", bingo.name),
-        )
-        .await;
+    let Some(participant) = find_participant_or_reply(ctx, &bingo, &player).await? else {
+        return Ok(());
     };
 
     let existing_drops = drops::count_for_participant(pool, participant.id).await?;
-    let confirmed_already = !(delete_drops && existing_drops > 0);
-    if !confirmed_already
-        && !confirm_drop_deletion(ctx, &format!("<@{player_id}>"), &bingo.name, existing_drops)
-            .await?
-    {
-        return Ok(());
+    let needs_confirmation = delete_drops && existing_drops > 0;
+    if needs_confirmation {
+        let who = format!("<@{}>", participant.discord_id);
+        if !confirm_drop_deletion(ctx, &who, &bingo.name, existing_drops).await? {
+            return Ok(());
+        }
     }
 
-    let admin_id = i64::try_from(ctx.author().id.get())?;
-    let outcome = participants::remove(pool, participant.id, admin_id, delete_drops).await?;
+    let admin_id = author_id(ctx)?;
+    let outcome =
+        participants::removal::remove(pool, participant.id, admin_id, delete_drops).await?;
     let kept_drops = drops::count_for_participant(pool, participant.id).await?;
     let text = remove_message(&bingo, &participant, outcome, delete_drops, kept_drops);
 
-    if confirmed_already {
-        reply_private(ctx, text).await
-    } else {
-        ctx.send(poise::CreateReply::default().content(text).ephemeral(true))
-            .await?;
-        Ok(())
-    }
+    reply_private(ctx, text).await
 }
 
 /// Lets a removed player take part in a bingo again.
@@ -261,19 +244,16 @@ pub async fn restore(
     let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
         return Ok(());
     };
-    let pool = &ctx.data().db;
-    let player_id = i64::try_from(player.id.get())?;
-
-    let Some(participant) = participants::find(pool, bingo.id, player_id).await? else {
-        return reply_private(
-            ctx,
-            format!("<@{player_id}> has not joined **{}**.", bingo.name),
-        )
-        .await;
+    let Some(participant) = find_participant_or_reply(ctx, &bingo, &player).await? else {
+        return Ok(());
     };
 
-    let outcome = participants::restore(pool, participant.id).await?;
-    reply_private(ctx, restore_message(&bingo, player_id, &outcome)).await
+    let outcome = participants::removal::restore(&ctx.data().db, participant.id).await?;
+    reply_private(
+        ctx,
+        restore_message(&bingo, participant.discord_id, &outcome),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -288,15 +268,9 @@ mod tests {
 
     fn bingo() -> Bingo {
         Bingo {
-            id: 1,
-            name: "Winter".to_string(),
-            guild_id: 1,
-            starts_at: at("2026-12-03T00:00:00Z"),
-            ends_at: at("2027-01-03T00:00:00Z"),
-            board_rows: 3,
-            board_columns: 3,
             member_fee: 2_000_000,
             guest_fee: 5_000_000,
+            ..crate::test_support::bingo()
         }
     }
 
@@ -321,13 +295,6 @@ mod tests {
             newly_removed,
             drops_deleted,
         }
-    }
-
-    #[test]
-    fn drops_are_counted_in_words() {
-        assert_eq!(drops_phrase(0), "0 drops");
-        assert_eq!(drops_phrase(1), "1 drop");
-        assert_eq!(drops_phrase(12), "12 drops");
     }
 
     #[test]

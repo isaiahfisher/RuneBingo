@@ -1,12 +1,16 @@
 use poise::serenity_prelude as serenity;
 use serenity::{CreateEmbed, CreateEmbedFooter};
 
-use crate::commands::bingo::{autocomplete_bingo_name, find_bingo_or_reply};
+use crate::commands::common::{
+    author_id, autocomplete_bingo_name, find_bingo_or_reply, find_participant_or_reply,
+    reply_private,
+};
 use crate::commands::donation::{donation, donation_remove, donations};
 use crate::commands::money::{format_gp, format_gp_short};
 use crate::commands::pagination::{PageView, page_count, paged_reply};
 use crate::db::bingos::Bingo;
-use crate::db::participants::{self, Participant, PaymentOutcome};
+use crate::db::participants::payment::PaymentOutcome;
+use crate::db::participants::{self, Participant};
 use crate::state::{Context, Error};
 
 const PLAYERS_PER_PAGE: i64 = 10;
@@ -137,24 +141,19 @@ pub async fn verify(
         return Ok(());
     };
     let pool = &ctx.data().db;
-    let player_id = i64::try_from(player.id.get())?;
-
-    let Some(participant) = participants::find(pool, bingo.id, player_id).await? else {
-        return reply_private(
-            ctx,
-            format!("<@{player_id}> has not joined **{}**.", bingo.name),
-        )
-        .await;
+    let Some(participant) = find_participant_or_reply(ctx, &bingo, &player).await? else {
+        return Ok(());
     };
+    let player_id = participant.discord_id;
 
     let rate_changed_to = clan_member.filter(|wanted| *wanted != participant.is_clan_member);
     if let Some(wanted) = rate_changed_to {
-        participants::set_clan_member(pool, participant.id, wanted).await?;
+        participants::payment::set_clan_member(pool, participant.id, wanted).await?;
     }
     let is_clan_member = clan_member.unwrap_or(participant.is_clan_member);
 
-    let admin_id = i64::try_from(ctx.author().id.get())?;
-    let outcome = participants::mark_paid(pool, participant.id, admin_id).await?;
+    let admin_id = author_id(ctx)?;
+    let outcome = participants::payment::mark_paid(pool, participant.id, admin_id).await?;
 
     reply_private(
         ctx,
@@ -176,17 +175,12 @@ pub async fn unverify(
         return Ok(());
     };
     let pool = &ctx.data().db;
-    let player_id = i64::try_from(player.id.get())?;
-
-    let Some(participant) = participants::find(pool, bingo.id, player_id).await? else {
-        return reply_private(
-            ctx,
-            format!("<@{player_id}> has not joined **{}**.", bingo.name),
-        )
-        .await;
+    let Some(participant) = find_participant_or_reply(ctx, &bingo, &player).await? else {
+        return Ok(());
     };
+    let player_id = participant.discord_id;
 
-    let text = if participants::mark_unpaid(pool, participant.id).await? {
+    let text = if participants::payment::mark_unpaid(pool, participant.id).await? {
         format!("Marked <@{player_id}> as unpaid for **{}**.", bingo.name)
     } else {
         format!(
@@ -248,13 +242,6 @@ pub async fn list(
     .await
 }
 
-/// Sends a private text reply.
-pub(crate) async fn reply_private(ctx: Context<'_>, text: String) -> Result<(), Error> {
-    ctx.send(poise::CreateReply::default().content(text).ephemeral(true))
-        .await?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use chrono::{DateTime, Utc};
@@ -267,15 +254,9 @@ mod tests {
 
     fn bingo() -> Bingo {
         Bingo {
-            id: 1,
-            name: "Winter".to_string(),
-            guild_id: 1,
-            starts_at: at("2026-12-03T00:00:00Z"),
-            ends_at: at("2027-01-03T00:00:00Z"),
-            board_rows: 3,
-            board_columns: 3,
             member_fee: 2_000_000,
             guest_fee: 5_000_000,
+            ..crate::test_support::bingo()
         }
     }
 

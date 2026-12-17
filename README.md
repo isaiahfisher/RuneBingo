@@ -18,11 +18,11 @@ Replies "Pong!" in the channel. Use it to check that the bot is online.
 
 Creates a bingo on this server. **Bingo admin** only. There are two ways to use it:
 
-- **In one step.** Give `name`, `start`, `end`, `rows` and `columns`, and the bingo is created straight away. The fees are optional extras, and leaving them out means a free bingo.
+- **In one step.** Give `name`, `start`, `end`, `rows` and `columns`, and the bingo is created straight away. The fees and the team size are optional extras. Leaving the fees out means a free bingo, and leaving the team size out means teams have no limit.
 - **With the guided wizard.** Leave out any of those five and a form opens instead. Whatever you did supply is already filled in. After you submit it, a private summary shows what the bot understood, with the dates as timestamps in your own timezone. The buttons are:
   - **Create** saves the bingo and announces it in the channel. It is disabled while something is wrong.
   - **Edit details** reopens the form with your answers.
-  - **Set entry fees** opens a second form for the clan member fee and the guest fee. Leave a box empty for no fee.
+  - **Fees and team size** opens a second form for the clan member fee, the guest fee and the team size. Leave a fee box empty for no fee, and the team size box empty for no limit.
   - **Cancel** discards everything.
 
   A mistake, such as a badly formed date, does not lose your other answers. The summary explains the problem, and **Edit details** reopens the form to fix it. A name that is already used is reported the same way. Nothing is saved until you press Create. The wizard ends after 10 idle minutes, or 14 minutes in total.
@@ -38,6 +38,7 @@ Options:
 | `columns` | Number of board columns. At least 1. |
 | `member_fee` | Optional. Entry fee for clan members, such as `5m` or `500k`. Leave out for no fee. |
 | `guest_fee` | Optional. Entry fee for everyone else, such as `5m` or `500k`. Leave out for no fee. |
+| `team_size` | Optional. The most players a team may hold, at least 1. Leave out for no limit. It can be changed later with `/team size`. |
 
 How dates work:
 
@@ -78,7 +79,7 @@ Shows the details of one bingo on this server. Anyone can use it, and the reply 
 | --- | --- |
 | `name` | The bingo to show. Suggestions from this server's bingos appear as you type. Ignores case. |
 
-The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams, and how many tiles are placed out of the board's total cells. If the bingo has an entry fee, it also shows both fees, how many players have paid, and how much gold has been collected out of the total expected. Removed players are left out of the player count and the expected total, but if they are still marked as paid they count in the paid players and the collected total until an admin clears the mark with `/payment unverify`. This means the paid count can exceed the player count. If the bingo has donations, a separate line shows the donations total and the total of fees plus donations.
+The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams with the team size if one is set, and how many tiles are placed out of the board's total cells. If the bingo has an entry fee, it also shows both fees, how many players have paid, and how much gold has been collected out of the total expected. Removed players are left out of the player count and the expected total, but if they are still marked as paid they count in the paid players and the collected total until an admin clears the mark with `/payment unverify`. This means the paid count can exceed the player count. If the bingo has donations, a separate line shows the donations total and the total of fees plus donations.
 
 ### `/bingo join`
 
@@ -258,6 +259,80 @@ Lists a bingo's players, ten to a page, with each player's mention, RuneScape na
 | `show` | Optional. Choose Paid or Unpaid to show only those players. |
 
 Use the Previous and Next buttons to change pages. Only the person who ran the command can press them, and they stop working after 5 idle minutes.
+
+### `/team`
+
+Teams within a bingo. Each team belongs to one bingo, and a player is on at most one team per bingo. A bingo can have a team size, which is the most active players any of its teams may hold. It is the same for every team in that bingo, and by default there is no limit. Team names are unique within a bingo, ignoring upper and lower case, and the same name can be used in different bingos. `/team list` is open to everyone, and the other subcommands are **Bingo admin** only. Every reply is private, and these commands work on a bingo that has ended too.
+
+In `/team assign`, `/team rename` and `/team delete`, the `team` option suggests the teams of the bingo you picked first, so choose `bingo` before `team`.
+
+#### `/team create`
+
+Creates a team.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+| `name` | The team name, 1 to 100 characters. Extra spaces are tidied. |
+
+#### `/team assign`
+
+Puts a player on a team, or moves them if they were on another.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `player` | The Discord user. They must have joined the bingo and must not be removed. |
+| `team` | The team. |
+
+If the team already has as many active players as the team size, nobody is moved and the reply says so. Removed players do not take a place. Assigning a player to the team they are already on changes nothing. The reply says how many active players the team has afterwards.
+
+#### `/team unassign`
+
+Takes a player off their team. Nothing changes if they were not on one.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `player` | The Discord user. |
+
+#### `/team rename`
+
+Renames a team. A name another team in the bingo already uses is refused.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `team` | The team to rename. |
+| `new_name` | The new name. |
+
+#### `/team delete`
+
+Deletes a team. A team that still has members is refused, and that includes players who were removed from the bingo. Move them off the team first.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `team` | The team to delete. |
+
+#### `/team size`
+
+Sets the team size for a bingo.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `size` | Players per team, from 1 up. Use `0` for no limit. |
+
+Changing the size never moves anyone. If some teams already hold more players than the new size, they are left as they are, no more players can be added to them until they shrink, and the reply says how many there are. `/bingo info` shows the size next to the number of teams.
+
+#### `/team list`
+
+Shows a bingo's teams alphabetically, five to a page, with each team's members. A member is shown as a mention with their RuneScape name when one is linked, and removed players are marked **Removed**. The footer gives the number of teams and how many active players are not on a team.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
 
 ### `/itemset list`
 

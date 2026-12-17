@@ -1,10 +1,11 @@
 use poise::serenity_prelude as serenity;
 use serenity::{CreateEmbed, CreateEmbedFooter};
 
-use crate::commands::bingo::{autocomplete_bingo_name, find_bingo_or_reply};
+use crate::commands::common::{
+    author_id, autocomplete_bingo_name, db_id, find_bingo_or_reply, reply_private,
+};
 use crate::commands::money::{format_gp, parse_gp};
 use crate::commands::pagination::{PageView, page_count, paged_reply};
-use crate::commands::payment::reply_private;
 use crate::db::bingos::Bingo;
 use crate::db::donations::{self, Donation};
 use crate::state::{Context, Error};
@@ -75,8 +76,8 @@ pub async fn donation(
         Ok(amount) => amount,
         Err(message) => return reply_private(ctx, message).await,
     };
-    let donor_id = donor.map(|user| i64::try_from(user.id.get())).transpose()?;
-    let admin_id = i64::try_from(ctx.author().id.get())?;
+    let donor_id = donor.map(|user| db_id(user.id)).transpose()?;
+    let admin_id = author_id(ctx)?;
 
     let donation = donations::add(&ctx.data().db, bingo.id, donor_id, amount, admin_id).await?;
     reply_private(ctx, donation_message(&bingo, &donation)).await
@@ -173,15 +174,7 @@ mod tests {
 
     fn bingo() -> Bingo {
         Bingo {
-            id: 1,
-            name: "Winter".to_string(),
-            guild_id: 1,
-            starts_at: at("2026-12-03T00:00:00Z"),
-            ends_at: at("2027-01-03T00:00:00Z"),
-            board_rows: 3,
-            board_columns: 3,
-            member_fee: 0,
-            guest_fee: 0,
+            ..crate::test_support::bingo()
         }
     }
 

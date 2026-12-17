@@ -7,7 +7,8 @@ use serenity::{
     CreateInteractionResponse, CreateInteractionResponseMessage,
 };
 
-use crate::commands::bingo::{BingoInput, build_new_bingo, created_message, fee_summary};
+use crate::commands::bingo::new_bingo::{BingoInput, build_new_bingo};
+use crate::commands::bingo::summary::{created_message, fee_summary};
 use crate::db::bingos::{self, CreateOutcome, NewBingo};
 use crate::state::{Context, Error};
 
@@ -49,9 +50,10 @@ struct DetailsForm {
     columns: Option<String>,
 }
 
-/// The form for the two entry fees. Blank means free.
+/// The form for the two entry fees and the team size. Blank fees mean free and a blank team size
+/// means no limit.
 #[derive(Debug, Default, poise::Modal)]
-#[name = "Entry fees"]
+#[name = "Entry fees and team size"]
 struct FeesForm {
     #[name = "Clan member fee"]
     #[placeholder = "5m, 500k, 1.5m or 5000000. Blank for free"]
@@ -61,6 +63,10 @@ struct FeesForm {
     #[placeholder = "5m, 500k, 1.5m or 5000000. Blank for free"]
     #[max_length = 20]
     guest_fee: Option<String>,
+    #[name = "Team size (players per team)"]
+    #[placeholder = "4. Blank for no limit"]
+    #[max_length = 6]
+    team_size: Option<String>,
 }
 
 /// Everything entered for a new bingo so far, as the text the person typed.
@@ -75,6 +81,7 @@ pub struct CreateDraft {
     pub columns: String,
     pub member_fee: String,
     pub guest_fee: String,
+    pub team_size: String,
 }
 
 /// The text of a form field, or nothing if it was left blank.
@@ -84,20 +91,6 @@ fn non_blank(value: &str) -> Option<String> {
 }
 
 impl CreateDraft {
-    /// Whether the name, dates and board size were all supplied, which is the rule for skipping
-    /// the wizard. The fees never count, since leaving them out means a free bingo.
-    pub fn is_complete(&self) -> bool {
-        [
-            &self.name,
-            &self.start,
-            &self.end,
-            &self.rows,
-            &self.columns,
-        ]
-        .iter()
-        .all(|value| !value.trim().is_empty())
-    }
-
     /// Checks every answer and turns the draft into a [`NewBingo`], or explains the first problem
     /// in words meant for the person who typed it.
     pub fn validate(&self, guild_id: i64, now: DateTime<Utc>) -> Result<NewBingo, String> {
@@ -122,6 +115,17 @@ impl CreateDraft {
         let board_rows = whole_number("The number of rows", &self.rows)?;
         let board_columns = whole_number("The number of columns", &self.columns)?;
 
+        let team_size = match non_blank(&self.team_size) {
+            Some(text) => Some(
+                text.parse::<i32>()
+                    .ok()
+                    .filter(|size| *size >= 1)
+                    .ok_or_else(|| {
+                        "The team size must be a whole number of at least 1.".to_string()
+                    })?,
+            ),
+            None => None,
+        };
         let member_fee = non_blank(&self.member_fee);
         let guest_fee = non_blank(&self.guest_fee);
         build_new_bingo(
@@ -134,6 +138,7 @@ impl CreateDraft {
                 board_columns,
                 member_fee: member_fee.as_deref(),
                 guest_fee: guest_fee.as_deref(),
+                team_size,
             },
             now,
         )
@@ -155,6 +160,7 @@ impl CreateDraft {
         FeesForm {
             member_fee: non_blank(&self.member_fee),
             guest_fee: non_blank(&self.guest_fee),
+            team_size: non_blank(&self.team_size),
         }
     }
 
@@ -171,6 +177,7 @@ impl CreateDraft {
     fn apply_fees(&mut self, form: FeesForm) {
         self.member_fee = form.member_fee.unwrap_or_default().trim().to_string();
         self.guest_fee = form.guest_fee.unwrap_or_default().trim().to_string();
+        self.team_size = form.team_size.unwrap_or_default().trim().to_string();
     }
 }
 
@@ -185,8 +192,9 @@ fn summary_text(
     let mut text = match checked {
         Ok(new) => {
             let fees = fee_summary_for(new);
+            let teams = team_size_text(new.team_size);
             format!(
-                "**{}**\nStarts <t:{}:F>\nEnds <t:{}:F>\nBoard: {} rows x {} columns\nEntry fee: {fees}",
+                "**{}**\nStarts <t:{}:F>\nEnds <t:{}:F>\nBoard: {} rows x {} columns\nEntry fee: {fees}\nTeam size: {teams}",
                 new.name,
                 new.starts_at.timestamp(),
                 new.ends_at.timestamp(),
@@ -195,8 +203,8 @@ fn summary_text(
             )
         }
         Err(message) => format!(
-            "{message}\n\nPress **Edit details** or **Set entry fees** to fix it.\n\n\
-             Name: {}\nStart: {}\nEnd: {}\nRows: {}\nColumns: {}\nMember fee: {}\nGuest fee: {}",
+            "{message}\n\nPress **Edit details** or **Fees and team size** to fix it.\n\n\
+             Name: {}\nStart: {}\nEnd: {}\nRows: {}\nColumns: {}\nMember fee: {}\nGuest fee: {}\nTeam size: {}",
             shown(&draft.name),
             shown(&draft.start),
             shown(&draft.end),
@@ -204,6 +212,7 @@ fn summary_text(
             shown(&draft.columns),
             shown(&draft.member_fee),
             shown(&draft.guest_fee),
+            shown(&draft.team_size),
         ),
     };
 
@@ -213,6 +222,14 @@ fn summary_text(
     text
 }
 
+/// The team size in words: the number of players, or no limit.
+fn team_size_text(team_size: Option<i32>) -> String {
+    match team_size {
+        Some(size) => format!("{size} players per team"),
+        None => "no limit".to_string(),
+    }
+}
+
 /// A typed answer for display, with a dash for a blank one.
 fn shown(value: &str) -> &str {
     if value.trim().is_empty() { "-" } else { value }
@@ -220,18 +237,7 @@ fn shown(value: &str) -> &str {
 
 /// The fees of a bingo about to be created, in words.
 fn fee_summary_for(new: &NewBingo) -> String {
-    fee_summary(&bingos::Bingo {
-        id: 0,
-        name: new.name.clone(),
-        guild_id: new.guild_id,
-        starts_at: new.starts_at,
-        ends_at: new.ends_at,
-        board_rows: new.board_rows,
-        board_columns: new.board_columns,
-        member_fee: new.member_fee,
-        guest_fee: new.guest_fee,
-    })
-    .unwrap_or_else(|| "free".to_string())
+    fee_summary(new.member_fee, new.guest_fee).unwrap_or_else(|| "free".to_string())
 }
 
 /// The summary embed and its buttons for the current state of the draft.
@@ -262,7 +268,7 @@ fn screen(
             .style(ButtonStyle::Success)
             .disabled(!valid),
         CreateButton::new(EDIT_DETAILS).label("Edit details"),
-        CreateButton::new(EDIT_FEES).label("Set entry fees"),
+        CreateButton::new(EDIT_FEES).label("Fees and team size"),
         CreateButton::new(CANCEL)
             .label("Cancel")
             .style(ButtonStyle::Danger),
@@ -279,8 +285,8 @@ fn closing(title: &str, message: &str) -> CreateEmbed {
 /// Guides a person through creating a bingo with a form and a summary screen.
 ///
 /// The details form opens straight from the command, pre-filled with whatever options were
-/// supplied. The summary then shows what was understood, with Create, Edit details, Set entry
-/// fees and Cancel buttons. Nothing is saved until Create. The wizard ends after ten idle
+/// supplied. The summary then shows what was understood, with Create, Edit details, Fees and
+/// team size, and Cancel buttons. Nothing is saved until Create. The wizard ends after ten idle
 /// minutes, or fourteen minutes in total, which is as long as Discord lets the bot keep editing
 /// the message.
 ///
@@ -451,35 +457,18 @@ mod tests {
             columns: "5".to_string(),
             member_fee: String::new(),
             guest_fee: String::new(),
+            team_size: String::new(),
         }
     }
 
     #[test]
-    fn a_draft_is_complete_when_name_dates_and_board_are_present() {
-        assert!(complete().is_complete());
-        assert!(!CreateDraft::default().is_complete());
-    }
-
-    #[test]
-    fn each_missing_core_field_makes_the_draft_incomplete() {
-        for clear in [
-            |d: &mut CreateDraft| d.name.clear(),
-            |d: &mut CreateDraft| d.start.clear(),
-            |d: &mut CreateDraft| d.end.clear(),
-            |d: &mut CreateDraft| d.rows.clear(),
-            |d: &mut CreateDraft| d.columns.clear(),
-        ] {
-            let mut draft = complete();
-            clear(&mut draft);
-            assert!(!draft.is_complete());
-        }
-    }
-
-    #[test]
-    fn blank_fees_do_not_make_a_draft_incomplete() {
+    fn blank_fees_are_free() {
         let mut draft = complete();
         draft.member_fee = "  ".to_string();
-        assert!(draft.is_complete());
+
+        let new = draft.validate(7, now()).unwrap();
+
+        assert_eq!((new.member_fee, new.guest_fee), (0, 0));
     }
 
     #[test]
@@ -594,12 +583,14 @@ mod tests {
         draft.apply_fees(FeesForm {
             member_fee: Some(" 2m ".to_string()),
             guest_fee: None,
+            team_size: Some(" 4 ".to_string()),
         });
 
         assert_eq!(draft.name, "Spring");
         assert_eq!(draft.end, "");
         assert_eq!(draft.member_fee, "2m");
         assert_eq!(draft.guest_fee, "");
+        assert_eq!(draft.team_size, "4");
     }
 
     #[test]
@@ -645,5 +636,39 @@ mod tests {
         let text = summary_text(&draft, &checked, Some("Name taken."));
 
         assert!(text.ends_with("\n\nName taken."));
+    }
+
+    #[test]
+    fn a_blank_team_size_means_no_limit_and_a_number_is_kept() {
+        let mut draft = complete();
+        assert_eq!(draft.validate(7, now()).unwrap().team_size, None);
+
+        draft.team_size = " 4 ".to_string();
+        assert_eq!(draft.validate(7, now()).unwrap().team_size, Some(4));
+    }
+
+    #[test]
+    fn a_team_size_that_is_not_a_positive_whole_number_is_refused() {
+        for bad in ["0", "-2", "four", "2.5"] {
+            let mut draft = complete();
+            draft.team_size = bad.to_string();
+
+            assert_eq!(
+                draft.validate(7, now()),
+                Err("The team size must be a whole number of at least 1.".to_string()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_summary_states_the_team_size_or_that_there_is_no_limit() {
+        let mut draft = complete();
+        let unlimited = summary_text(&draft, &draft.validate(7, now()), None);
+        draft.team_size = "4".to_string();
+        let sized = summary_text(&draft, &draft.validate(7, now()), None);
+
+        assert!(unlimited.contains("Team size: no limit"));
+        assert!(sized.contains("Team size: 4 players per team"));
     }
 }

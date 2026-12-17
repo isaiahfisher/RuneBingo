@@ -227,7 +227,7 @@ mod tests {
         else {
             panic!("expected a fresh join");
         };
-        participants::link_name(pool, participant.id, name)
+        participants::linking::link_name(pool, participant.id, name)
             .await
             .unwrap();
         participant.id
@@ -364,7 +364,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        participants::remove(&pool, removed.id, 99, false)
+        participants::removal::remove(&pool, removed.id, 99, false)
             .await
             .unwrap();
 

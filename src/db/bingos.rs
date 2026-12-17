@@ -17,6 +17,7 @@ pub struct Bingo {
     pub board_columns: i32,
     pub member_fee: i64,
     pub guest_fee: i64,
+    pub team_size: Option<i32>,
 }
 
 /// The values needed to create a bingo.
@@ -34,6 +35,7 @@ pub struct NewBingo {
     pub board_columns: i32,
     pub member_fee: i64,
     pub guest_fee: i64,
+    pub team_size: Option<i32>,
 }
 
 /// The result of trying to create a bingo.
@@ -53,11 +55,12 @@ pub enum CreateOutcome {
 pub async fn create(pool: &PgPool, new: &NewBingo) -> Result<CreateOutcome> {
     let created = sqlx::query_as::<_, Bingo>(
         "INSERT INTO pvm_bingo.bingos
-             (name, guild_id, starts_at, ends_at, board_rows, board_columns, member_fee, guest_fee)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             (name, guild_id, starts_at, ends_at, board_rows, board_columns, member_fee, guest_fee,
+              team_size)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (guild_id, (LOWER(name))) DO NOTHING
          RETURNING id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
-                   member_fee, guest_fee",
+                   member_fee, guest_fee, team_size",
     )
     .bind(&new.name)
     .bind(new.guild_id)
@@ -67,6 +70,7 @@ pub async fn create(pool: &PgPool, new: &NewBingo) -> Result<CreateOutcome> {
     .bind(new.board_columns)
     .bind(new.member_fee)
     .bind(new.guest_fee)
+    .bind(new.team_size)
     .fetch_optional(pool)
     .await
     .with_context(|| format!("failed to create bingo {:?}", new.name))?;
@@ -142,13 +146,13 @@ pub async fn list_for_guild(
     sqlx::query_as::<_, Bingo>(
         "WITH ranked AS (
              SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
-                    member_fee, guest_fee,
+                    member_fee, guest_fee, team_size,
                     CASE WHEN $2 < starts_at THEN 1 WHEN $2 < ends_at THEN 0 ELSE 2 END AS rank
              FROM pvm_bingo.bingos
              WHERE guild_id = $1
          )
          SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
-                member_fee, guest_fee
+                member_fee, guest_fee, team_size
          FROM ranked
          WHERE ($3::int IS NULL OR rank = $3)
          ORDER BY rank,
@@ -198,7 +202,7 @@ pub async fn count_for_guild(
 pub async fn find_by_name(pool: &PgPool, guild_id: i64, name: &str) -> Result<Option<Bingo>> {
     sqlx::query_as::<_, Bingo>(
         "SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
-                member_fee, guest_fee
+                member_fee, guest_fee, team_size
          FROM pvm_bingo.bingos
          WHERE guild_id = $1 AND LOWER(name) = LOWER($2)",
     )
@@ -207,6 +211,24 @@ pub async fn find_by_name(pool: &PgPool, guild_id: i64, name: &str) -> Result<Op
     .fetch_optional(pool)
     .await
     .with_context(|| format!("failed to look up bingo {name:?} in guild {guild_id}"))
+}
+
+/// Sets how many active players each team of a bingo may hold, or removes the limit with `None`.
+///
+/// Teams already larger than the new size are left as they are; the limit only stops more players
+/// being added.
+///
+/// # Errors
+/// Returns an error if the bingo does not exist, the size is below 1, or the query fails.
+pub async fn set_team_size(pool: &PgPool, bingo_id: i64, team_size: Option<i32>) -> Result<()> {
+    let done = sqlx::query("UPDATE pvm_bingo.bingos SET team_size = $2 WHERE id = $1")
+        .bind(bingo_id)
+        .bind(team_size)
+        .execute(pool)
+        .await
+        .with_context(|| format!("failed to set the team size of bingo {bingo_id}"))?;
+    anyhow::ensure!(done.rows_affected() == 1, "bingo {bingo_id} does not exist");
+    Ok(())
 }
 
 /// Returns up to `limit` names of a guild's bingos that contain `search`, for autocomplete.
@@ -339,6 +361,7 @@ mod tests {
             board_columns: 5,
             member_fee: 2_000_000,
             guest_fee: 5_000_000,
+            team_size: None,
         }
     }
 
@@ -465,17 +488,7 @@ mod tests {
 
     #[test]
     fn status_changes_exactly_at_the_start_and_the_end() {
-        let bingo = Bingo {
-            id: 1,
-            name: "Test".to_string(),
-            guild_id: 1,
-            starts_at: at("2026-12-03T00:00:00Z"),
-            ends_at: at("2027-01-03T00:00:00Z"),
-            board_rows: 3,
-            board_columns: 3,
-            member_fee: 0,
-            guest_fee: 0,
-        };
+        let bingo = crate::test_support::bingo();
 
         assert_eq!(
             bingo.status_at(at("2026-12-02T23:59:59Z")),
@@ -769,15 +782,9 @@ mod tests {
     #[test]
     fn the_fee_depends_on_clan_membership() {
         let mut bingo = Bingo {
-            id: 1,
-            name: "Fees".to_string(),
-            guild_id: 1,
-            starts_at: at("2026-12-03T00:00:00Z"),
-            ends_at: at("2027-01-03T00:00:00Z"),
-            board_rows: 3,
-            board_columns: 3,
             member_fee: 2_000_000,
             guest_fee: 5_000_000,
+            ..crate::test_support::bingo()
         };
 
         assert_eq!(bingo.fee_for(true), 2_000_000);
@@ -959,5 +966,62 @@ mod tests {
 
         assert_eq!(counted.donations, 4_000_000);
         assert_eq!(counted.collected_fees, 0);
+    }
+
+    #[sqlx::test]
+    async fn the_team_size_can_be_set_and_removed(pool: PgPool) {
+        let bingo = bingo_between(
+            &pool,
+            10,
+            "Sized",
+            "2026-12-03T00:00:00Z",
+            "2027-01-03T00:00:00Z",
+        )
+        .await;
+        let team_size = |bingo: &Bingo| {
+            let pool = pool.clone();
+            let name = bingo.name.clone();
+            async move {
+                find_by_name(&pool, 10, &name)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .team_size
+            }
+        };
+        assert_eq!(team_size(&bingo).await, None);
+
+        set_team_size(&pool, bingo.id, Some(4)).await.unwrap();
+        assert_eq!(team_size(&bingo).await, Some(4));
+
+        set_team_size(&pool, bingo.id, None).await.unwrap();
+        assert_eq!(team_size(&bingo).await, None);
+    }
+
+    #[sqlx::test]
+    async fn a_team_size_below_one_or_for_a_missing_bingo_is_an_error(pool: PgPool) {
+        let bingo = bingo_between(
+            &pool,
+            10,
+            "Sized",
+            "2026-12-03T00:00:00Z",
+            "2027-01-03T00:00:00Z",
+        )
+        .await;
+
+        assert!(set_team_size(&pool, bingo.id, Some(0)).await.is_err());
+        assert!(set_team_size(&pool, 999, Some(3)).await.is_err());
+    }
+
+    #[sqlx::test]
+    async fn a_bingo_can_be_created_with_a_team_size(pool: PgPool) {
+        let mut new = new_bingo(10, "Sized");
+        new.team_size = Some(4);
+
+        let CreateOutcome::Created(bingo) = create(&pool, &new).await.unwrap() else {
+            panic!("expected the bingo to be created");
+        };
+
+        assert_eq!(bingo.team_size, Some(4));
     }
 }

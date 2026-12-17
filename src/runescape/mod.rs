@@ -1,5 +1,6 @@
 pub mod events;
 pub mod names;
+pub mod verification;
 
 use std::time::Duration;
 
@@ -61,7 +62,7 @@ impl RunescapeClient {
     }
 
     /// Builds a client against another base URL, which lets tests point it at a local server.
-    fn with_base_url(base_url: &str) -> Result<Self> {
+    pub(crate) fn with_base_url(base_url: &str) -> Result<Self> {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .timeout(REQUEST_TIMEOUT)

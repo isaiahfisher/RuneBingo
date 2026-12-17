@@ -2,7 +2,11 @@ mod commands;
 mod config;
 mod db;
 mod runescape;
+mod services;
 mod state;
+
+#[cfg(test)]
+mod test_support;
 
 use anyhow::Result;
 use poise::serenity_prelude as serenity;
@@ -29,6 +33,7 @@ async fn main() -> Result<()> {
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
             commands: commands::all(),
+            on_error: |error| Box::pin(commands::errors::on_error(error)),
             ..Default::default()
         })
         .setup(move |ctx, ready, framework| {

@@ -113,6 +113,7 @@ mod tests {
             board_columns: 3,
             member_fee: 0,
             guest_fee: 0,
+            team_size: None,
         };
         let CreateOutcome::Created(bingo) = bingos::create(pool, &new).await.unwrap() else {
             panic!("expected the bingo to be created");
