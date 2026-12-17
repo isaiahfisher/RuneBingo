@@ -113,16 +113,48 @@ Other rules:
 
 ### `/bingo link`
 
-Links your RuneScape name to a bingo you have joined, or replaces the name you linked before. Anyone who has joined can use it, and the reply is private.
+Links your RuneScape name to a bingo you have joined, or asks to change the name you linked before. Anyone who has joined can use it, and the reply is private.
 
 | Option | Meaning |
 | --- | --- |
 | `bingo` | The bingo you joined. Suggestions appear as you type. |
 | `name` | Your exact RuneScape name. |
 
-The name is cleaned and checked the same way as in `/bingo join`, and is linked only if the player exists and has a visible Event Log. If the check fails, nothing is changed and your current name stays. Each name can be linked by one person per bingo, ignoring upper and lower case. The command fails with a message if you have not joined the bingo yet, it has ended, or you were removed from it.
+The name is cleaned and checked the same way as in `/bingo join`, and is accepted only if the player exists and has a visible Event Log. If the check fails, nothing is changed and your current name stays. Each name can be linked by one person per bingo, ignoring upper and lower case. The command fails with a message if you have not joined the bingo yet, it has ended, or you were removed from it.
 
-If a name stops working, for example after a RuneScape name change, run `/bingo link` again with the new one. The RuneScape API does not report name changes, so the bot cannot tell on its own.
+**The first time**, a name that passes the check is linked straight away.
+
+**Changing a name that is already linked** needs a bingo admin's approval. If a name stops working, for example after a RuneScape name change, run `/bingo link` with the new one. It is checked the same way and refused straight away if the player is not found or another player has it, and otherwise the reply says your request is waiting. Your current name stays linked until an admin approves. You can have one open request at a time, and running `/bingo link` again replaces it. Asking for the name you already have changes nothing. You are not notified of the decision, but running `/bingo join` for the same bingo shows the name that is linked. The RuneScape API does not report name changes, so the bot cannot tell on its own.
+
+### `/bingo relink`
+
+Reviews requests to change a linked name. **Bingo admin** only, and every reply is private. Players are not notified of your decision, so tell them yourself.
+
+#### `/bingo relink list`
+
+Lists the requests waiting for a decision, oldest first, 10 per page. Each line shows the player, the old and new name and when it was requested. Requests from removed players are left out.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+
+#### `/bingo relink approve`
+
+Approves a player's request. The new name is checked with the RuneScape API again, since it may have changed since the request. If the player cannot be found or the API does not answer, nothing changes and the request stays open. If someone else has linked the name in the meantime, nothing changes either, and the reply tells you to deny the request.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `player` | The Discord user whose request to approve. |
+
+#### `/bingo relink deny`
+
+Denies a player's request. Their current name stays linked and they can ask again.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `player` | The Discord user whose request to deny. |
 
 ### `/bingo remove`
 

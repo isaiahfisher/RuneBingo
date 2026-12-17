@@ -5,6 +5,7 @@ use serenity::{AutocompleteChoice, CreateAutocompleteResponse, CreateEmbed, Crea
 use crate::commands::create_wizard::{self, CreateDraft};
 use crate::commands::money::{format_gp, parse_gp};
 use crate::commands::pagination::{PageView, page_count, paged_reply};
+use crate::commands::relink::relink;
 use crate::commands::remove::{remove, restore};
 use crate::commands::signup::{join, link};
 use crate::db::bingos::{self, Bingo, BingoStats, CreateOutcome, NewBingo};
@@ -282,7 +283,9 @@ fn parse_fee(input: Option<&str>, which: &str) -> Result<i64, String> {
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("create", "list", "info", "join", "link", "remove", "restore"),
+    subcommands(
+        "create", "list", "info", "join", "link", "remove", "restore", "relink"
+    ),
     subcommand_required
 )]
 pub async fn bingo(_ctx: Context<'_>) -> Result<(), Error> {

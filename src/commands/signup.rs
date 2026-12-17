@@ -7,13 +7,14 @@ use crate::commands::bingo::{autocomplete_bingo_name, find_bingo_or_reply};
 use crate::commands::money::format_gp;
 use crate::db::bingos::Bingo;
 use crate::db::participants::{self, JoinOutcome, LinkOutcome, Participant};
+use crate::db::relinks;
 use crate::db::status::Status;
 use crate::runescape::RunescapeClient;
 use crate::runescape::names::clean_display_name;
 use crate::state::{Context, Data, Error};
 
 /// What the RuneScape API says about a name.
-enum NameCheck {
+pub(crate) enum NameCheck {
     Found,
     NotFound,
     Unavailable,
@@ -27,6 +28,14 @@ enum LinkResult {
     NotFound { name: String },
     Unavailable { name: String },
     NoUsableName { reason: Option<String> },
+}
+
+/// What came of asking to change an already linked RuneScape name.
+#[derive(Debug, PartialEq, Eq)]
+enum RelinkResult {
+    Requested { name: String, current: String },
+    AlreadyLinked { name: String },
+    Failed(LinkResult),
 }
 
 /// The name `/bingo join` will try, and where it came from.
@@ -250,11 +259,65 @@ fn link_message(bingo_name: &str, result: &LinkResult) -> Message {
     }
 }
 
+/// The reply to `/bingo link` for someone who already has a name linked.
+fn relink_message(bingo_name: &str, result: &RelinkResult) -> Message {
+    match result {
+        RelinkResult::Requested { name, current } => Message::new(
+            true,
+            "Relink requested",
+            format!(
+                "Your request to change your name in **{bingo_name}** from **{current}** to **{name}** is waiting for a bingo admin to approve it. \
+                 **{current}** stays linked until then. Running `/bingo link` again replaces this request."
+            ),
+        ),
+        RelinkResult::AlreadyLinked { name } => Message::new(
+            false,
+            "Already linked",
+            format!("**{name}** is already linked to your sign-up for **{bingo_name}**."),
+        ),
+        RelinkResult::Failed(result) => link_message(bingo_name, result),
+    }
+}
+
+/// Files a request to change the name linked to a sign-up, after checking the new name.
+///
+/// The name goes through the same checks as a first link, and a name already used by another
+/// player is refused straight away. The linked name only changes when an admin approves.
+async fn request_relink(
+    data: &Data,
+    bingo_id: i64,
+    participant: &Participant,
+    current: &str,
+    name: String,
+) -> Result<RelinkResult> {
+    if name.eq_ignore_ascii_case(current) {
+        return Ok(RelinkResult::AlreadyLinked { name });
+    }
+
+    match check_name(&data.runescape, &name).await {
+        NameCheck::NotFound => return Ok(RelinkResult::Failed(LinkResult::NotFound { name })),
+        NameCheck::Unavailable => {
+            return Ok(RelinkResult::Failed(LinkResult::Unavailable { name }));
+        }
+        NameCheck::Found => {}
+    }
+
+    if participants::name_in_use(&data.db, bingo_id, participant.id, &name).await? {
+        return Ok(RelinkResult::Failed(LinkResult::NameTaken { name }));
+    }
+
+    relinks::request(&data.db, participant.id, &name, Some(current)).await?;
+    Ok(RelinkResult::Requested {
+        name,
+        current: current.to_string(),
+    })
+}
+
 /// Asks the RuneScape API whether a name is a player whose Event Log can be read.
 ///
 /// Any failure other than a clean "not found" is reported as unavailable, so a network problem
 /// is never mistaken for a wrong name.
-async fn check_name(client: &RunescapeClient, name: &str) -> NameCheck {
+pub(crate) async fn check_name(client: &RunescapeClient, name: &str) -> NameCheck {
     match client.player_events(name).await {
         Ok(Some(_)) => NameCheck::Found,
         Ok(None) => NameCheck::NotFound,
@@ -356,7 +419,7 @@ pub async fn join(
         JoinOutcome::AlreadyJoined(existing) => {
             let mut text = match &existing.runescape_name {
                 Some(name) => format!(
-                    "You have already joined **{}** as **{name}**. To change your name, use `/bingo link`.",
+                    "You have already joined **{}** as **{name}**. To ask for a name change, use `/bingo link`.",
                     bingo.name
                 ),
                 None => format!(
@@ -390,11 +453,12 @@ pub async fn join(
     reply_message(ctx, message).await
 }
 
-/// Links your RuneScape name to your sign-up for a bingo, replacing any name linked before.
+/// Links your RuneScape name to your sign-up for a bingo.
 ///
 /// The name is looked up with the RuneScape API, and is linked only if that player exists and
-/// has a visible Event Log. A name that fails the check is never stored, and your current name
-/// stays as it was. You need to have joined the bingo first.
+/// has a visible Event Log. A name that fails the check is never stored. If a name is already
+/// linked, this files a request to change it instead, and the current name stays linked until a
+/// bingo admin approves. You need to have joined the bingo first.
 #[poise::command(slash_command, guild_only)]
 pub async fn link(
     ctx: Context<'_>,
@@ -426,14 +490,27 @@ pub async fn link(
         return reply_private(ctx, removed_notice(&bingo.name)).await;
     }
 
-    let result = match clean_display_name(&name) {
-        Ok(name) => attach_name(data, participant.id, name).await?,
-        Err(reason) => LinkResult::NoUsableName {
-            reason: Some(reason),
-        },
+    let name = match clean_display_name(&name) {
+        Ok(name) => name,
+        Err(reason) => {
+            let result = LinkResult::NoUsableName {
+                reason: Some(reason),
+            };
+            return reply_message(ctx, link_message(&bingo.name, &result)).await;
+        }
     };
 
-    reply_message(ctx, link_message(&bingo.name, &result)).await
+    let message = match &participant.runescape_name {
+        Some(current) => {
+            let result = request_relink(data, bingo.id, &participant, current, name).await?;
+            relink_message(&bingo.name, &result)
+        }
+        None => {
+            let result = attach_name(data, participant.id, name).await?;
+            link_message(&bingo.name, &result)
+        }
+    };
+    reply_message(ctx, message).await
 }
 
 #[cfg(test)]
@@ -648,6 +725,48 @@ mod tests {
         assert_eq!(
             payment_status(&bingo_with_fees(0, 0), &participant(false, false)),
             None
+        );
+    }
+
+    #[test]
+    fn a_relink_request_says_the_old_name_stays_until_approved() {
+        let message = relink_message(
+            "Winter",
+            &RelinkResult::Requested {
+                name: "Test Player".to_string(),
+                current: "Example".to_string(),
+            },
+        );
+
+        assert!(message.good);
+        assert!(message.body.contains("from **Example** to **Test Player**"));
+        assert!(message.body.contains("bingo admin to approve"));
+        assert!(message.body.contains("**Example** stays linked"));
+    }
+
+    #[test]
+    fn relinking_to_the_same_name_is_not_a_request() {
+        let message = relink_message(
+            "Winter",
+            &RelinkResult::AlreadyLinked {
+                name: "Example".to_string(),
+            },
+        );
+
+        assert!(!message.good);
+        assert!(message.body.contains("already linked"));
+    }
+
+    #[test]
+    fn a_failed_relink_reuses_the_link_failure_text() {
+        let failure = LinkResult::NotFound {
+            name: "Nobody".to_string(),
+        };
+        let expected = link_message("Winter", &failure);
+
+        assert_eq!(
+            relink_message("Winter", &RelinkResult::Failed(failure)),
+            expected
         );
     }
 }

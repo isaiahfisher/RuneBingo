@@ -326,6 +326,33 @@ pub async fn remove(
     })
 }
 
+/// Whether another active participant in the bingo has already linked `name`, ignoring case.
+///
+/// `except_participant_id` is left out of the search, so a participant is never in conflict with
+/// themselves.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn name_in_use(
+    pool: &PgPool,
+    bingo_id: i64,
+    except_participant_id: i64,
+    name: &str,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM pvm_bingo.bingo_participants
+             WHERE bingo_id = $1 AND id <> $2 AND removed_at IS NULL
+               AND LOWER(runescape_name) = LOWER($3))",
+    )
+    .bind(bingo_id)
+    .bind(except_participant_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .with_context(|| format!("failed to check whether {name:?} is in use in bingo {bingo_id}"))
+}
+
 /// Lets a removed participant take part again.
 ///
 /// Their counting window restarts at this moment, so drops from the time they were removed are
@@ -1007,6 +1034,37 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .is_removed()
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_name_is_in_use_only_by_another_active_participant(pool: PgPool) {
+        let bingo_id = bingo(&pool, "Winter").await;
+        let first = joined(&pool, bingo_id, 1).await;
+        let second = joined(&pool, bingo_id, 2).await;
+        link_name(&pool, first.id, "Test Player").await.unwrap();
+
+        assert!(
+            name_in_use(&pool, bingo_id, second.id, "test player")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !name_in_use(&pool, bingo_id, first.id, "Test Player")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !name_in_use(&pool, bingo_id, second.id, "Other Name")
+                .await
+                .unwrap()
+        );
+
+        remove(&pool, first.id, 99, false).await.unwrap();
+        assert!(
+            !name_in_use(&pool, bingo_id, second.id, "Test Player")
+                .await
+                .unwrap()
         );
     }
 }

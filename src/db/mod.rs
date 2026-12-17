@@ -4,6 +4,7 @@ pub mod drops;
 pub mod item_sets;
 pub mod items;
 pub mod participants;
+pub mod relinks;
 pub mod status;
 
 #[cfg(test)]

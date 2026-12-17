@@ -8,6 +8,7 @@ mod money;
 mod pagination;
 mod payment;
 mod ping;
+mod relink;
 mod remove;
 mod signup;
 
