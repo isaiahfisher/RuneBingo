@@ -182,6 +182,13 @@ fn fee_note(bingo: &Bingo, is_clan_member: bool) -> Option<String> {
     ))
 }
 
+/// What a removed participant is told when they try to join or link again.
+fn removed_notice(bingo_name: &str) -> String {
+    format!(
+        "An admin removed you from **{bingo_name}**, so you cannot join it again or change your name. Ask a server admin to restore you if you think this is a mistake."
+    )
+}
+
 /// Where a returning participant stands on their entry fee, or nothing for a free bingo.
 fn payment_status(bingo: &Bingo, participant: &Participant) -> Option<String> {
     let fee = bingo.fee_for(participant.is_clan_member);
@@ -343,6 +350,9 @@ pub async fn join(
     let participant = match participants::join(&data.db, bingo.id, discord_id, is_clan_member)
         .await?
     {
+        JoinOutcome::AlreadyJoined(existing) if existing.is_removed() => {
+            return reply_private(ctx, removed_notice(&bingo.name)).await;
+        }
         JoinOutcome::AlreadyJoined(existing) => {
             let mut text = match &existing.runescape_name {
                 Some(name) => format!(
@@ -411,6 +421,10 @@ pub async fn link(
         )
         .await;
     };
+
+    if participant.is_removed() {
+        return reply_private(ctx, removed_notice(&bingo.name)).await;
+    }
 
     let result = match clean_display_name(&name) {
         Ok(name) => attach_name(data, participant.id, name).await?,
@@ -580,7 +594,19 @@ mod tests {
             is_clan_member,
             paid_at: paid.then(|| "2026-12-04T00:00:00Z".parse().unwrap()),
             paid_by: paid.then_some(99),
+            removed_at: None,
+            removed_by: None,
+            rejoined_at: None,
         }
+    }
+
+    #[test]
+    fn the_removed_notice_names_the_bingo_and_points_to_an_admin() {
+        let text = removed_notice("Winter");
+
+        assert!(text.contains("**Winter**"));
+        assert!(text.contains("cannot join it again"));
+        assert!(text.contains("server admin"));
     }
 
     #[test]

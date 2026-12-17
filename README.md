@@ -8,7 +8,7 @@ This README covers setup and the Discord commands the bot currently has.
 
 Every command except `/ping` works only inside a server, not in direct messages. Replies marked private are visible only to the person who ran the command.
 
-Commands marked **Manage Server** need that Discord permission. Discord also lets a server restrict any command to certain roles or channels under Server Settings, Integrations.
+Commands marked **Bingo admin** are for people with the **Manage Server** permission or a server role named `bingo_admin` (upper and lower case do not matter). To let a non-admin player run a bingo, create a role with that name and give it to them; it needs no other permissions. Anyone else who tries one of these commands gets a private message saying what is required. Discord also lets a server restrict any command to certain roles or channels under Server Settings, Integrations, but that is not needed for this.
 
 ### `/ping`
 
@@ -16,7 +16,7 @@ Replies "Pong!" in the channel. Use it to check that the bot is online.
 
 ### `/bingo create`
 
-Creates a bingo on this server. Requires **Manage Server**. There are two ways to use it:
+Creates a bingo on this server. **Bingo admin** only. There are two ways to use it:
 
 - **In one step.** Give `name`, `start`, `end`, `rows` and `columns`, and the bingo is created straight away. The fees are optional extras, and leaving them out means a free bingo.
 - **With the guided wizard.** Leave out any of those five and a form opens instead. Whatever you did supply is already filled in. After you submit it, a private summary shows what the bot understood, with the dates as timestamps in your own timezone. The buttons are:
@@ -78,7 +78,7 @@ Shows the details of one bingo on this server. Anyone can use it, and the reply 
 | --- | --- |
 | `name` | The bingo to show. Suggestions from this server's bingos appear as you type. Ignores case. |
 
-The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams, and how many tiles are placed out of the board's total cells. If the bingo has an entry fee, it also shows both fees, how many players have paid, and how much gold has been collected out of the total expected.
+The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams, and how many tiles are placed out of the board's total cells. If the bingo has an entry fee, it also shows both fees, how many players have paid, and how much gold has been collected out of the total expected. Removed players are left out of the player count and the expected total, but if they are still marked as paid they count in the paid players and the collected total until an admin clears the mark with `/payment unverify`. This means the paid count can exceed the player count.
 
 ### `/bingo join`
 
@@ -106,6 +106,7 @@ Other rules:
 
 - You can join each bingo once. Joining again tells you whether a name is linked.
 - A bingo that has already ended cannot be joined.
+- A player removed by an admin cannot join again unless an admin restores them with `/bingo restore`.
 - Drops are counted from the moment you join, not from the start of the bingo. They are counted whether or not your entry fee is marked as paid.
 - If the bingo has an entry fee, the reply states the fee that applies to you. An admin marks you as paid once it has been received.
 - You can only sign yourself up.
@@ -119,13 +120,49 @@ Links your RuneScape name to a bingo you have joined, or replaces the name you l
 | `bingo` | The bingo you joined. Suggestions appear as you type. |
 | `name` | Your exact RuneScape name. |
 
-The name is cleaned and checked the same way as in `/bingo join`, and is linked only if the player exists and has a visible Event Log. If the check fails, nothing is changed and your current name stays. Each name can be linked by one person per bingo, ignoring upper and lower case. The command fails with a message if you have not joined the bingo yet or it has ended.
+The name is cleaned and checked the same way as in `/bingo join`, and is linked only if the player exists and has a visible Event Log. If the check fails, nothing is changed and your current name stays. Each name can be linked by one person per bingo, ignoring upper and lower case. The command fails with a message if you have not joined the bingo yet, it has ended, or you were removed from it.
 
 If a name stops working, for example after a RuneScape name change, run `/bingo link` again with the new one. The RuneScape API does not report name changes, so the bot cannot tell on its own.
 
+### `/bingo remove`
+
+Removes a player from a bingo. **Bingo admin** only. The reply is private.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+| `player` | The Discord user to remove. They must have joined the bingo. |
+| `delete_drops` | Optional, defaults to no. Set it to yes to also delete the drops recorded for them. If they have any, you are asked to confirm first. |
+
+What removal does:
+
+- **Without `delete_drops`**, the drops recorded for the player so far **still count**. Drops after the moment of removal are never counted, and their activity is no longer checked.
+- **With `delete_drops`**, their recorded drops are **deleted for good**, and there is no way to undo it. Because of that, the bot first shows how many drops would go and asks you to press **Delete and remove** or **Cancel**. Cancelling, or not answering for two minutes, leaves everything unchanged. Nothing else changes for other players. If they have no recorded drops there is nothing to confirm and the removal happens straight away.
+- The player cannot join the bingo again or change their name until an admin runs `/bingo restore`. The bot records who removed them and when.
+- Their RuneScape name becomes free for someone else in the same bingo to link.
+- They no longer appear in the player and payment counts shown by `/bingo info`.
+- If they had been marked as paid, the mark stays and the reply reminds you. Refund them if that is right, then clear the mark with `/payment unverify`; some removals, such as for breaking the rules, are not refunded. Money from removed players who are still marked as paid stays in the collected total shown by `/bingo info`. `/payment list` still shows removed players, marked **Removed**, so money they paid does not disappear from view.
+- Removing someone who is already removed changes nothing, except that `delete_drops` still deletes their drops. This works on a bingo that has already ended.
+
+### `/bingo restore`
+
+Lets a removed player take part again. **Bingo admin** only. The reply is private.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+| `player` | The Discord user to restore. They must have joined the bingo and been removed. |
+
+What restoring does:
+
+- The player is active again and can use `/bingo link`. Counting restarts from the moment you run it: drops made while they were removed are **not** counted, and drops from now on are.
+- Drops recorded before the removal are kept, unless they were deleted when the player was removed. Their payment record is untouched.
+- Their RuneScape name stays linked. If someone else linked it while they were removed, it is unlinked from the restored player and the reply tells you they must run `/bingo link` again.
+- A player can be removed and restored any number of times. Restoring someone who is not removed changes nothing.
+
 ### `/payment`
 
-Tracks who has paid the entry fee. These commands only record payments, and an unpaid player's drops still count. The commands require **Manage Server** by default and are hidden from everyone else. To let a role, such as a bingo admin role, use them without giving it Manage Server, allow `/payment` for that role under Server Settings, then Integrations. That setting covers all three subcommands together. Every reply is private.
+Tracks who has paid the entry fee. These commands only record payments, and an unpaid player's drops still count. **Bingo admin** only, and every reply is private.
 
 The fee a player owes is the bingo's member fee if they joined as a clan member, and its guest fee otherwise.
 
@@ -139,7 +176,7 @@ Marks a player's entry fee as paid.
 | `player` | The Discord user who paid. They must have joined the bingo. |
 | `clan_member` | Optional. Corrects whether the player is a clan member, so the fee recorded is the one they owed. |
 
-The bot records who marked the player as paid and when. Marking someone who is already paid changes nothing, and the reply says when they were first marked. This works on a bingo that has ended too.
+The bot records who marked the player as paid and when. Marking someone who is already paid changes nothing, and the reply says when they were first marked. This works on a bingo that has ended too. Removed players can be marked as paid too, since a removal does not always come with a refund.
 
 #### `/payment unverify`
 
@@ -181,7 +218,7 @@ Shows the items inside one set, fifteen to a page, with the same Previous and Ne
 
 ### `/itemset build`
 
-Creates a new item set by picking items. Requires **Manage Server**.
+Creates a new item set by picking items. **Bingo admin** only.
 
 | Option | Meaning |
 | --- | --- |

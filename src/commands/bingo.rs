@@ -5,6 +5,7 @@ use serenity::{AutocompleteChoice, CreateAutocompleteResponse, CreateEmbed, Crea
 use crate::commands::create_wizard::{self, CreateDraft};
 use crate::commands::money::{format_gp, parse_gp};
 use crate::commands::pagination::{PageView, page_count, paged_reply};
+use crate::commands::remove::{remove, restore};
 use crate::commands::signup::{join, link};
 use crate::db::bingos::{self, Bingo, BingoStats, CreateOutcome, NewBingo};
 use crate::db::status::Status;
@@ -265,7 +266,7 @@ fn parse_fee(input: Option<&str>, which: &str) -> Result<i64, String> {
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("create", "list", "info", "join", "link"),
+    subcommands("create", "list", "info", "join", "link", "remove", "restore"),
     subcommand_required
 )]
 pub async fn bingo(_ctx: Context<'_>) -> Result<(), Error> {
@@ -295,7 +296,11 @@ pub(crate) fn created_message(bingo: &Bingo) -> String {
 /// and always mean 00:00 UTC, RuneScape's reset. The bingo ends at the start of the end date.
 /// Fees accept abbreviations such as `5m` and `500k`.
 #[allow(clippy::too_many_arguments)]
-#[poise::command(slash_command, guild_only, required_permissions = "MANAGE_GUILD")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    check = "crate::commands::access::bingo_admin"
+)]
 pub async fn create(
     ctx: Context<'_>,
     #[description = "Name of the bingo, unique on this server"] name: Option<String>,

@@ -1,3 +1,4 @@
+pub mod access;
 mod bingo;
 mod create_wizard;
 mod itemset;
@@ -6,6 +7,7 @@ mod money;
 mod pagination;
 mod payment;
 mod ping;
+mod remove;
 mod signup;
 
 use poise::serenity_prelude as serenity;

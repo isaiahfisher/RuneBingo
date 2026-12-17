@@ -30,6 +30,7 @@ Discord bot, written in Rust, for managing RuneScape 3 PvM bingo events. It talk
 - Imports: use absolute `crate::` paths (`use crate::db::status::Status;`), not relative `super::` or `self::` paths. The one exception is `use super::*;` inside a `#[cfg(test)]` module, which reaches the code under test.
 - Shared types, such as enums used by more than one layer, live in their own module and are imported from there. Do not re-export them from another module with `pub use`.
 - Return `anyhow::Result` in application code. Avoid `unwrap()` and `expect()` outside tests and startup.
+- Bingo management commands are gated with `check = "crate::commands::access::bingo_admin"` (Manage Server, Administrator, or a role named `bingo_admin`). Never combine it with `required_permissions` or `default_member_permissions`, which would hide the command from role holders. Poise runs a parent command's check for its subcommands, so put it on the highest command whose subcommands are all admin-only (`/payment`); for mixed groups such as `/bingo` and `/itemset`, put it on each admin subcommand.
 - Secrets live in `.env`, which is git-ignored. Keep `.env.example` up to date.
 - Slash commands register per-guild in development (via a dev guild id env var) and globally in production.
 - Discord IDs are stored as `bigint`.

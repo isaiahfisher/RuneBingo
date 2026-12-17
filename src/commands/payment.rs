@@ -26,12 +26,12 @@ impl PaymentFilter {
 
 /// Track which players have paid their bingo entry fee.
 ///
-/// Requires Manage Server by default. A server can allow a role such as a bingo admin role to
-/// use these commands in Server Settings, Integrations.
+/// Requires Manage Server or a role named `bingo_admin`. The check is on this group, and poise
+/// runs it for every subcommand.
 #[poise::command(
     slash_command,
     guild_only,
-    default_member_permissions = "MANAGE_GUILD",
+    check = "crate::commands::access::bingo_admin",
     subcommands("verify", "unverify", "list"),
     subcommand_required
 )]
@@ -96,8 +96,14 @@ fn payment_line(bingo: &Bingo, participant: &Participant) -> String {
         None => "Unpaid".to_string(),
     };
 
+    let removed = if participant.is_removed() {
+        " · Removed"
+    } else {
+        ""
+    };
+
     format!(
-        "<@{}> · {name} · {} · {} · {status}",
+        "<@{}> · {name} · {} · {} · {status}{removed}",
         participant.discord_id,
         rate_label(participant.is_clan_member),
         format_gp_short(bingo.fee_for(participant.is_clan_member)),
@@ -275,6 +281,9 @@ mod tests {
             is_clan_member,
             paid_at: paid.then(|| at("2026-12-04T00:00:00Z")),
             paid_by: paid.then_some(99),
+            removed_at: None,
+            removed_by: None,
+            rejoined_at: None,
         }
     }
 
@@ -324,6 +333,21 @@ mod tests {
         let line = payment_line(&bingo(), &participant(true, Some("Test Player"), false));
 
         assert_eq!(line, "<@42> · Test Player · clan member · 2M gp · Unpaid");
+    }
+
+    #[test]
+    fn a_removed_player_is_marked_in_the_list() {
+        let mut removed = participant(false, Some("Test Player"), true);
+        removed.removed_at = Some(at("2026-12-10T00:00:00Z"));
+        removed.removed_by = Some(99);
+
+        let line = payment_line(&bingo(), &removed);
+
+        assert!(line.ends_with(" · Removed"));
+        assert!(
+            !payment_line(&bingo(), &participant(false, Some("Test Player"), true))
+                .contains("Removed")
+        );
     }
 
     #[test]

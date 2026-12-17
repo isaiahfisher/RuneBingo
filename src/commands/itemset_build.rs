@@ -213,7 +213,11 @@ fn closing_screen(title: &str, message: &str) -> CreateEmbed {
 /// by name. Ticking items on a page adds them and unticking removes them, and picks carry across
 /// pages and searches. Nothing is saved until Save, and the draft is lost if the bot restarts or
 /// ten idle minutes pass. Items are never typed in: they must already exist.
-#[poise::command(slash_command, guild_only, required_permissions = "MANAGE_GUILD")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    check = "crate::commands::access::bingo_admin"
+)]
 pub async fn build(
     ctx: Context<'_>,
     #[description = "Name for the new set, unique across all sets"] name: String,

@@ -17,6 +17,18 @@ pub enum RecordOutcome {
     OutsideWindow,
 }
 
+/// Counts the drops recorded for a participant.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn count_for_participant(pool: &PgPool, participant_id: i64) -> Result<i64> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM pvm_bingo.player_drops WHERE participant_id = $1")
+        .bind(participant_id)
+        .fetch_one(pool)
+        .await
+        .with_context(|| format!("failed to count the drops of participant {participant_id}"))
+}
+
 /// Records one drop for a participant if it happened while it could count for them.
 ///
 /// A drop counts only if its `occurred_at` is no earlier than the later of the bingo's start and
@@ -497,5 +509,131 @@ mod tests {
         let events = vec![drop_event("Glacor core", "2026-12-02T13:36:38Z")];
 
         assert!(record_events(&pool, 999, &events).await.is_err());
+    }
+    async fn removed_at(pool: &PgPool, participant_id: i64, moment: &str) {
+        sqlx::query(
+            "UPDATE pvm_bingo.bingo_participants
+             SET removed_at = $2::timestamptz, removed_by = 99 WHERE id = $1",
+        )
+        .bind(participant_id)
+        .bind(moment)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn drops_before_a_removal_count_and_drops_after_it_do_not(pool: PgPool) {
+        let id = participant(&pool, 1).await;
+        removed_at(&pool, id, "2026-12-04T00:00:00Z").await;
+
+        let before = record(&pool, id, &drop_of("Glacor core", "2026-12-03T00:00:00Z"))
+            .await
+            .unwrap();
+        let after = record(&pool, id, &drop_of("Zamorak hilt", "2026-12-05T00:00:00Z"))
+            .await
+            .unwrap();
+
+        assert_eq!(before, RecordOutcome::Recorded);
+        assert_eq!(after, RecordOutcome::OutsideWindow);
+        assert_eq!(drop_count(&pool).await, 1);
+        assert_eq!(item_count(&pool).await, 1);
+    }
+
+    #[sqlx::test]
+    async fn a_drop_at_the_exact_moment_of_removal_still_counts(pool: PgPool) {
+        let id = participant(&pool, 1).await;
+        removed_at(&pool, id, "2026-12-04T00:00:00Z").await;
+
+        let outcome = record(&pool, id, &drop_of("Glacor core", "2026-12-04T00:00:00Z"))
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, RecordOutcome::Recorded);
+    }
+
+    #[sqlx::test]
+    async fn a_batch_for_a_removed_participant_records_only_what_came_before(pool: PgPool) {
+        let id = participant(&pool, 1).await;
+        removed_at(&pool, id, "2026-12-04T00:00:00Z").await;
+
+        let recorded = record_events(
+            &pool,
+            id,
+            &[
+                drop_event("Glacor core", "2026-12-02T00:00:00Z"),
+                drop_event("Zamorak hilt", "2026-12-03T12:00:00Z"),
+                drop_event("Bandos hilt", "2026-12-06T00:00:00Z"),
+            ],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(recorded, 2);
+    }
+
+    #[sqlx::test]
+    async fn counting_drops_for_a_participant_ignores_other_participants(pool: PgPool) {
+        let bingo_id = bingo(
+            &pool,
+            "Test Bingo",
+            "2026-12-01T00:00:00Z",
+            "2026-12-08T00:00:00Z",
+        )
+        .await;
+        let first = participant_in(&pool, bingo_id, 1).await;
+        let second = participant_in(&pool, bingo_id, 2).await;
+        record(
+            &pool,
+            first,
+            &drop_of("Glacor core", "2026-12-02T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+        record(
+            &pool,
+            first,
+            &drop_of("Zamorak hilt", "2026-12-03T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+        record(
+            &pool,
+            second,
+            &drop_of("Glacor core", "2026-12-02T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(count_for_participant(&pool, first).await.unwrap(), 2);
+        assert_eq!(count_for_participant(&pool, second).await.unwrap(), 1);
+    }
+    #[sqlx::test]
+    async fn after_a_restore_counting_resumes_from_the_restore_and_skips_the_gap(pool: PgPool) {
+        let id = participant(&pool, 1).await;
+        sqlx::query(
+            "UPDATE pvm_bingo.bingo_participants
+             SET removed_at = NULL, removed_by = NULL,
+                 rejoined_at = '2026-12-06T00:00:00Z'
+             WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let before_removal = record(&pool, id, &drop_of("Glacor core", "2026-12-03T00:00:00Z"))
+            .await
+            .unwrap();
+        let during_the_gap = record(&pool, id, &drop_of("Zamorak hilt", "2026-12-05T00:00:00Z"))
+            .await
+            .unwrap();
+        let after_restore = record(&pool, id, &drop_of("Bandos hilt", "2026-12-07T00:00:00Z"))
+            .await
+            .unwrap();
+
+        assert_eq!(before_removal, RecordOutcome::OutsideWindow);
+        assert_eq!(during_the_gap, RecordOutcome::OutsideWindow);
+        assert_eq!(after_restore, RecordOutcome::Recorded);
     }
 }

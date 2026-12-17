@@ -93,8 +93,13 @@ impl Bingo {
 
 /// How much has been set up for a bingo, shown by `/bingo info`.
 ///
-/// `expected_fees` adds up each participant's entry fee, which is the member fee for clan
-/// members and the guest fee for everyone else. `collected_fees` adds up only those marked paid.
+/// Participants who have been removed are left out of the counts and of `expected_fees`, except
+/// that `paid_players` and `collected_fees` still include removed participants who are marked
+/// paid.
+/// `expected_fees` adds up each active participant's entry fee, which is the member fee for clan
+/// members and the guest fee for everyone else. `collected_fees` adds up everyone marked paid,
+/// removed participants included, because their money has been received until an admin clears
+/// the mark.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct BingoStats {
     pub participants: i64,
@@ -235,8 +240,10 @@ pub async fn names_matching(
 pub async fn stats(pool: &PgPool, bingo_id: i64) -> Result<BingoStats> {
     sqlx::query_as::<_, BingoStats>(
         "SELECT
-             (SELECT COUNT(*) FROM pvm_bingo.bingo_participants WHERE bingo_id = $1) AS participants,
-             (SELECT COUNT(runescape_name) FROM pvm_bingo.bingo_participants WHERE bingo_id = $1) AS linked_players,
+             (SELECT COUNT(*) FROM pvm_bingo.bingo_participants
+               WHERE bingo_id = $1 AND removed_at IS NULL) AS participants,
+             (SELECT COUNT(runescape_name) FROM pvm_bingo.bingo_participants
+               WHERE bingo_id = $1 AND removed_at IS NULL) AS linked_players,
              (SELECT COUNT(*) FROM pvm_bingo.teams WHERE bingo_id = $1) AS teams,
              (SELECT COUNT(*) FROM pvm_bingo.tiles WHERE bingo_id = $1) AS tiles,
              (SELECT COUNT(*) FROM pvm_bingo.bingo_participants
@@ -244,7 +251,7 @@ pub async fn stats(pool: &PgPool, bingo_id: i64) -> Result<BingoStats> {
              (SELECT COALESCE(SUM(CASE WHEN p.is_clan_member THEN b.member_fee ELSE b.guest_fee END), 0)::bigint
                 FROM pvm_bingo.bingo_participants p
                 JOIN pvm_bingo.bingos b ON b.id = p.bingo_id
-               WHERE p.bingo_id = $1) AS expected_fees,
+               WHERE p.bingo_id = $1 AND p.removed_at IS NULL) AS expected_fees,
              (SELECT COALESCE(SUM(CASE WHEN p.is_clan_member THEN b.member_fee ELSE b.guest_fee END), 0)::bigint
                 FROM pvm_bingo.bingo_participants p
                 JOIN pvm_bingo.bingos b ON b.id = p.bingo_id
@@ -258,8 +265,8 @@ pub async fn stats(pool: &PgPool, bingo_id: i64) -> Result<BingoStats> {
 
 /// The period during which a participant's drops count.
 ///
-/// It starts at the later of the bingo's start time and the moment the participant signed up,
-/// and ends at the bingo's end time. Both ends are inclusive: a drop at exactly `starts_at` or
+/// It starts at the later of the bingo's start time and the moment the participant signed up
+/// or was last restored, and ends at the bingo's end time, or when the participant was removed if that came first. Both ends are inclusive: a drop at exactly `starts_at` or
 /// exactly `ends_at` counts. If someone signs up after the bingo has ended, `starts_at` is
 /// after `ends_at` and nothing is contained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,14 +284,18 @@ impl CountingWindow {
 
 /// Looks up the period during which a participant's drops count.
 ///
-/// The start is the later of the bingo's `starts_at` and the participant's `created_at`, so a
-/// drop from before they signed up does not count even if the bingo was already running.
+/// The start is the later of the bingo's `starts_at` and the moment the participant signed up,
+/// or was last restored after a removal, so a drop from before then does not count even if the
+/// bingo was already running. The end
+/// is the earlier of the bingo's `ends_at` and the moment the participant was removed, so nothing
+/// that happens after a removal counts, while drops from before it are unaffected.
 ///
 /// # Errors
 /// Returns an error if the participant does not exist or the query fails.
 pub async fn window_for_participant(pool: &PgPool, participant_id: i64) -> Result<CountingWindow> {
     let row = sqlx::query_as::<_, (DateTime<Utc>, DateTime<Utc>)>(
-        "SELECT GREATEST(b.starts_at, p.created_at), b.ends_at
+        "SELECT GREATEST(b.starts_at, COALESCE(p.rejoined_at, p.created_at)),
+                LEAST(b.ends_at, COALESCE(p.removed_at, b.ends_at))
          FROM pvm_bingo.bingo_participants p
          JOIN pvm_bingo.bingos b ON b.id = p.bingo_id
          WHERE p.id = $1",
@@ -632,7 +643,7 @@ mod tests {
                 tiles: 0,
                 paid_players: 0,
                 expected_fees: 0,
-                collected_fees: 0
+                collected_fees: 0,
             }
         );
     }
@@ -706,7 +717,7 @@ mod tests {
                 tiles: 2,
                 paid_players: 0,
                 expected_fees: 10_000_000,
-                collected_fees: 0
+                collected_fees: 0,
             }
         );
     }
@@ -841,5 +852,81 @@ mod tests {
     #[sqlx::test]
     async fn an_unknown_participant_is_an_error(pool: PgPool) {
         assert!(window_for_participant(&pool, 999).await.is_err());
+    }
+    #[sqlx::test]
+    async fn a_removal_ends_the_counting_window_early(pool: PgPool) {
+        let id = participant_signed_up_at(&pool, "2026-12-02T00:00:00Z").await;
+        sqlx::query(
+            "UPDATE pvm_bingo.bingo_participants
+             SET removed_at = '2026-12-05T00:00:00Z', removed_by = 99 WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let found = window_for_participant(&pool, id).await.unwrap();
+
+        assert_eq!(found.starts_at, at("2026-12-02T00:00:00Z"));
+        assert_eq!(found.ends_at, at("2026-12-05T00:00:00Z"));
+    }
+
+    #[sqlx::test]
+    async fn a_removal_after_the_bingo_ends_does_not_extend_the_window(pool: PgPool) {
+        let id = participant_signed_up_at(&pool, "2026-12-02T00:00:00Z").await;
+        sqlx::query(
+            "UPDATE pvm_bingo.bingo_participants
+             SET removed_at = '2027-02-01T00:00:00Z', removed_by = 99 WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let found = window_for_participant(&pool, id).await.unwrap();
+
+        assert_eq!(found.ends_at, at("2026-12-08T00:00:00Z"));
+    }
+
+    #[sqlx::test]
+    async fn stats_leave_removed_participants_out_of_the_counts_but_keep_their_payments(
+        pool: PgPool,
+    ) {
+        let mut new = new_bingo(10, "Removal");
+        new.member_fee = 2_000_000;
+        new.guest_fee = 5_000_000;
+        let CreateOutcome::Created(bingo) = create(&pool, &new).await.unwrap() else {
+            panic!("expected the bingo to be created");
+        };
+
+        for (discord_id, name, paid, removed) in [
+            (1, Some("Example"), true, false),
+            (2, Some("Test Player"), true, true),
+            (3, None, false, true),
+        ] {
+            sqlx::query(
+                "INSERT INTO pvm_bingo.bingo_participants
+                     (discord_id, bingo_id, runescape_name, paid_at, paid_by, removed_at, removed_by)
+                 VALUES ($1, $2, $3,
+                         CASE WHEN $4 THEN NOW() END, CASE WHEN $4 THEN 99 END,
+                         CASE WHEN $5 THEN NOW() END, CASE WHEN $5 THEN 99 END)",
+            )
+            .bind(discord_id)
+            .bind(bingo.id)
+            .bind(name)
+            .bind(paid)
+            .bind(removed)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let counted = stats(&pool, bingo.id).await.unwrap();
+
+        assert_eq!(counted.participants, 1);
+        assert_eq!(counted.linked_players, 1);
+        assert_eq!(counted.paid_players, 2);
+        assert_eq!(counted.expected_fees, 5_000_000);
+        assert_eq!(counted.collected_fees, 10_000_000);
     }
 }
