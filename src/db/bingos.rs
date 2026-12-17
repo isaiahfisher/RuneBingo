@@ -95,7 +95,7 @@ impl Bingo {
 ///
 /// Participants who have been removed are left out of the counts and of `expected_fees`, except
 /// that `paid_players` and `collected_fees` still include removed participants who are marked
-/// paid.
+/// paid. `donations` adds up every donation to the bingo, which is kept apart from the fees.
 /// `expected_fees` adds up each active participant's entry fee, which is the member fee for clan
 /// members and the guest fee for everyone else. `collected_fees` adds up everyone marked paid,
 /// removed participants included, because their money has been received until an admin clears
@@ -109,6 +109,7 @@ pub struct BingoStats {
     pub paid_players: i64,
     pub expected_fees: i64,
     pub collected_fees: i64,
+    pub donations: i64,
 }
 
 impl Bingo {
@@ -255,7 +256,9 @@ pub async fn stats(pool: &PgPool, bingo_id: i64) -> Result<BingoStats> {
              (SELECT COALESCE(SUM(CASE WHEN p.is_clan_member THEN b.member_fee ELSE b.guest_fee END), 0)::bigint
                 FROM pvm_bingo.bingo_participants p
                 JOIN pvm_bingo.bingos b ON b.id = p.bingo_id
-               WHERE p.bingo_id = $1 AND p.paid_at IS NOT NULL) AS collected_fees",
+               WHERE p.bingo_id = $1 AND p.paid_at IS NOT NULL) AS collected_fees,
+             (SELECT COALESCE(SUM(amount), 0)::bigint
+                FROM pvm_bingo.donations WHERE bingo_id = $1) AS donations",
     )
     .bind(bingo_id)
     .fetch_one(pool)
@@ -644,6 +647,7 @@ mod tests {
                 paid_players: 0,
                 expected_fees: 0,
                 collected_fees: 0,
+                donations: 0,
             }
         );
     }
@@ -718,6 +722,7 @@ mod tests {
                 paid_players: 0,
                 expected_fees: 10_000_000,
                 collected_fees: 0,
+                donations: 0,
             }
         );
     }
@@ -928,5 +933,31 @@ mod tests {
         assert_eq!(counted.paid_players, 2);
         assert_eq!(counted.expected_fees, 5_000_000);
         assert_eq!(counted.collected_fees, 10_000_000);
+    }
+
+    #[sqlx::test]
+    async fn stats_add_up_donations_for_that_bingo_only(pool: PgPool) {
+        let CreateOutcome::Created(winter) = create(&pool, &new_bingo(10, "Winter")).await.unwrap()
+        else {
+            panic!("expected the bingo to be created");
+        };
+        let CreateOutcome::Created(summer) = create(&pool, &new_bingo(10, "Summer")).await.unwrap()
+        else {
+            panic!("expected the bingo to be created");
+        };
+        crate::db::donations::add(&pool, winter.id, Some(42), 3_000_000, 99)
+            .await
+            .unwrap();
+        crate::db::donations::add(&pool, winter.id, None, 1_000_000, 99)
+            .await
+            .unwrap();
+        crate::db::donations::add(&pool, summer.id, None, 9_000_000, 99)
+            .await
+            .unwrap();
+
+        let counted = stats(&pool, winter.id).await.unwrap();
+
+        assert_eq!(counted.donations, 4_000_000);
+        assert_eq!(counted.collected_fees, 0);
     }
 }

@@ -8,6 +8,7 @@ use serenity::{
 
 use crate::commands::bingo::{autocomplete_bingo_name, find_bingo_or_reply};
 use crate::commands::money::format_gp;
+use crate::commands::payment::reply_private;
 use crate::db::bingos::Bingo;
 use crate::db::drops;
 use crate::db::participants::{self, Participant, RemoveOutcome, RestoreOutcome};
@@ -112,17 +113,6 @@ fn restore_message(bingo: &Bingo, discord_id: i64, outcome: &RestoreOutcome) -> 
             text
         }
     }
-}
-
-/// Reply with a private plain message.
-async fn reply_private(ctx: Context<'_>, content: String) -> Result<(), Error> {
-    ctx.send(
-        poise::CreateReply::default()
-            .content(content)
-            .ephemeral(true),
-    )
-    .await?;
-    Ok(())
 }
 
 /// Asks the admin to confirm deleting `drop_count` drops, and returns whether they agreed.

@@ -2,6 +2,7 @@ use poise::serenity_prelude as serenity;
 use serenity::{CreateEmbed, CreateEmbedFooter};
 
 use crate::commands::bingo::{autocomplete_bingo_name, find_bingo_or_reply};
+use crate::commands::donation::{donation, donation_remove, donations};
 use crate::commands::money::{format_gp, format_gp_short};
 use crate::commands::pagination::{PageView, page_count, paged_reply};
 use crate::db::bingos::Bingo;
@@ -32,7 +33,14 @@ impl PaymentFilter {
     slash_command,
     guild_only,
     check = "crate::commands::access::bingo_admin",
-    subcommands("verify", "unverify", "list"),
+    subcommands(
+        "verify",
+        "unverify",
+        "list",
+        "donation",
+        "donations",
+        "donation_remove"
+    ),
     subcommand_required
 )]
 pub async fn payment(_ctx: Context<'_>) -> Result<(), Error> {
@@ -241,7 +249,7 @@ pub async fn list(
 }
 
 /// Sends a private text reply.
-async fn reply_private(ctx: Context<'_>, text: String) -> Result<(), Error> {
+pub(crate) async fn reply_private(ctx: Context<'_>, text: String) -> Result<(), Error> {
     ctx.send(poise::CreateReply::default().content(text).ephemeral(true))
         .await?;
     Ok(())

@@ -93,11 +93,12 @@ fn info_embed(bingo: &Bingo, stats: &BingoStats, now: DateTime<Utc>) -> CreateEm
         .field("Teams", stats.teams.to_string(), true)
         .field("Tiles", format!("{} of {cells} filled", stats.tiles), true);
 
-    if let Some(fees) = fee_summary(bingo) {
-        embed =
-            embed
-                .field("Entry fee", fees, false)
-                .field("Payments", payment_summary(stats), false);
+    let fees = fee_summary(bingo);
+    if let Some(fees) = &fees {
+        embed = embed.field("Entry fee", fees, false);
+    }
+    if let Some(payments) = payment_summary(stats, fees.is_some()) {
+        embed = embed.field("Payments", payments, false);
     }
     embed
 }
@@ -114,15 +115,30 @@ pub(crate) fn fee_summary(bingo: &Bingo) -> Option<String> {
     ))
 }
 
-/// How many players have paid and how much has been collected against what is expected.
-fn payment_summary(stats: &BingoStats) -> String {
-    format!(
-        "{} of {} players paid · {} of {} collected",
-        stats.paid_players,
-        stats.participants,
-        format_gp(stats.collected_fees),
-        format_gp(stats.expected_fees)
-    )
+/// The money side of a bingo, or nothing when there is neither an entry fee nor a donation.
+///
+/// With an entry fee, the first line says how many players have paid and how much has been
+/// collected against what is expected. When there are donations, they follow on their own line
+/// together with the total of fees and donations.
+fn payment_summary(stats: &BingoStats, has_fees: bool) -> Option<String> {
+    let mut lines = Vec::new();
+    if has_fees {
+        lines.push(format!(
+            "{} of {} players paid · {} of {} collected",
+            stats.paid_players,
+            stats.participants,
+            format_gp(stats.collected_fees),
+            format_gp(stats.expected_fees)
+        ));
+    }
+    if stats.donations > 0 {
+        lines.push(format!("Donations: {}", format_gp(stats.donations)));
+        lines.push(format!(
+            "Total: {}",
+            format_gp(stats.collected_fees + stats.donations)
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// The guild the command ran in, as the signed integer the database stores.
@@ -662,21 +678,45 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_payment_summary_compares_collected_with_expected() {
-        let stats = BingoStats {
+    fn stats(collected_fees: i64, donations: i64) -> BingoStats {
+        BingoStats {
             participants: 4,
             linked_players: 3,
             teams: 0,
             tiles: 0,
             paid_players: 2,
             expected_fees: 14_000_000,
-            collected_fees: 7_000_000,
-        };
+            collected_fees,
+            donations,
+        }
+    }
 
+    #[test]
+    fn the_payment_summary_compares_collected_with_expected() {
         assert_eq!(
-            payment_summary(&stats),
+            payment_summary(&stats(7_000_000, 0), true).unwrap(),
             "2 of 4 players paid · 7,000,000 gp of 14,000,000 gp collected"
         );
+    }
+
+    #[test]
+    fn donations_get_their_own_line_and_a_total_with_the_fees() {
+        assert_eq!(
+            payment_summary(&stats(7_000_000, 3_000_000), true).unwrap(),
+            "2 of 4 players paid · 7,000,000 gp of 14,000,000 gp collected\nDonations: 3,000,000 gp\nTotal: 10,000,000 gp"
+        );
+    }
+
+    #[test]
+    fn a_free_bingo_shows_only_its_donations() {
+        assert_eq!(
+            payment_summary(&stats(0, 3_000_000), false).unwrap(),
+            "Donations: 3,000,000 gp\nTotal: 3,000,000 gp"
+        );
+    }
+
+    #[test]
+    fn a_free_bingo_without_donations_has_no_payment_summary() {
+        assert_eq!(payment_summary(&stats(0, 0), false), None);
     }
 }

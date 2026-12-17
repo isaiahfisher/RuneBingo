@@ -78,7 +78,7 @@ Shows the details of one bingo on this server. Anyone can use it, and the reply 
 | --- | --- |
 | `name` | The bingo to show. Suggestions from this server's bingos appear as you type. Ignores case. |
 
-The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams, and how many tiles are placed out of the board's total cells. If the bingo has an entry fee, it also shows both fees, how many players have paid, and how much gold has been collected out of the total expected. Removed players are left out of the player count and the expected total, but if they are still marked as paid they count in the paid players and the collected total until an admin clears the mark with `/payment unverify`. This means the paid count can exceed the player count.
+The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams, and how many tiles are placed out of the board's total cells. If the bingo has an entry fee, it also shows both fees, how many players have paid, and how much gold has been collected out of the total expected. Removed players are left out of the player count and the expected total, but if they are still marked as paid they count in the paid players and the collected total until an admin clears the mark with `/payment unverify`. This means the paid count can exceed the player count. If the bingo has donations, a separate line shows the donations total and the total of fees plus donations.
 
 ### `/bingo join`
 
@@ -162,7 +162,7 @@ What restoring does:
 
 ### `/payment`
 
-Tracks who has paid the entry fee. These commands only record payments, and an unpaid player's drops still count. **Bingo admin** only, and every reply is private.
+Tracks who has paid the entry fee, and records donations. These commands only record payments, and an unpaid player's drops still count. **Bingo admin** only, and every reply is private.
 
 The fee a player owes is the bingo's member fee if they joined as a clan member, and its guest fee otherwise.
 
@@ -186,6 +186,35 @@ Clears a player's paid mark, for example after a mistake.
 | --- | --- |
 | `bingo` | The bingo. |
 | `player` | The Discord user to mark as unpaid. |
+
+#### `/payment donation`
+
+Records a donation to the bingo's pool, on top of entry fees.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+| `amount` | The gold given, such as `5m` or `250k`. It must be more than zero. |
+| `donor` | Optional. The Discord user who donated. Leave it out for an anonymous donation. |
+
+The donor does not need to have joined the bingo, and the same person can donate more than once. A donation never changes anyone's paid status. It works on a bingo that has ended too. The reply gives the donation's id, which you need if you have to delete it. `/bingo info` shows the donations total and the grand total of fees plus donations, and shows them even when the bingo has no entry fee.
+
+#### `/payment donations`
+
+Lists a bingo's donations, newest first, 10 per page. Each line shows the id, amount, donor, date and who recorded it.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+
+#### `/payment donation_remove`
+
+Deletes a donation that was entered by mistake. The deletion is permanent.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `id` | The donation id shown by `/payment donations`. It must belong to that bingo. |
 
 #### `/payment list`
 

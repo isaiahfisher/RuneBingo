@@ -1,6 +1,7 @@
 pub mod access;
 mod bingo;
 mod create_wizard;
+mod donation;
 mod itemset;
 mod itemset_build;
 mod money;
