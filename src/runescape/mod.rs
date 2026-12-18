@@ -33,6 +33,43 @@ const PLAYER_NOT_FOUND: &str = "PLAYER_NOT_FOUND";
 /// How many characters of an unexpected response body to include in an error message.
 const ERROR_BODY_PREVIEW_CHARS: usize = 200;
 
+/// The API refused a request with HTTP 429 because too many were sent.
+///
+/// `retry_after` is the wait the API asked for in its `Retry-After` header, when it gave one in
+/// seconds. Callers find this inside the returned error with `downcast_ref`, so they can back off
+/// instead of treating it like any other failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimited {
+    pub retry_after: Option<Duration>,
+}
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.retry_after {
+            Some(wait) => write!(
+                formatter,
+                "the API returned 429 Too Many Requests and asked to wait {}s",
+                wait.as_secs()
+            ),
+            None => write!(formatter, "the API returned 429 Too Many Requests"),
+        }
+    }
+}
+
+impl std::error::Error for RateLimited {}
+
+/// Reads a `Retry-After` header given in whole seconds. The HTTP-date form is ignored.
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .map(Duration::from_secs)
+}
+
 /// The JSON body Adventurer's Log endpoints return on failure, such as
 /// `{"error":"PLAYER_NOT_FOUND"}`.
 #[derive(Deserialize)]
@@ -87,8 +124,8 @@ impl RunescapeClient {
     ///
     /// # Errors
     /// Returns an error if the name is empty, the request fails or times out, the API answers
-    /// with any other failure status (including throttling and server errors), a 404 whose body
-    /// is not `PLAYER_NOT_FOUND`, or the body cannot be decoded.
+    /// with any other failure status, a 404 whose body is not `PLAYER_NOT_FOUND`, or the body
+    /// cannot be decoded. Throttling (HTTP 429) is an error that carries a [`RateLimited`].
     pub async fn player_events(&self, name: &str) -> Result<Option<PlayerEventsResponse>> {
         let url = self.player_events_url(name)?;
 
@@ -99,6 +136,15 @@ impl RunescapeClient {
             .await
             .with_context(|| format!("request for the events of {name:?} failed"))?;
         let status = response.status();
+
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let limited = RateLimited {
+                retry_after: retry_after(response.headers()),
+            };
+            return Err(anyhow::Error::new(limited).context(format!(
+                "Player Events API refused the request for {name:?}"
+            )));
+        }
 
         if status.is_success() {
             return response
@@ -246,7 +292,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(response.name, "Example");
         assert_eq!(response.events.len(), 2);
         assert!(response.events[0].as_drop().is_some());
     }
@@ -335,7 +380,46 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(error.to_string().contains("429"));
+        assert!(format!("{error:#}").contains("429"));
+        assert_eq!(
+            error.downcast_ref::<RateLimited>(),
+            Some(&RateLimited { retry_after: None })
+        );
+    }
+
+    #[tokio::test]
+    async fn throttling_carries_the_retry_after_wait() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "45"))
+            .mount(&server)
+            .await;
+
+        let error = client_for(&server)
+            .await
+            .player_events("Example")
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.downcast_ref::<RateLimited>(),
+            Some(&RateLimited {
+                retry_after: Some(Duration::from_secs(45))
+            })
+        );
+    }
+
+    #[test]
+    fn a_retry_after_date_or_junk_is_ignored() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(retry_after(&headers), None);
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "Wed, 21 Oct 2026 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(retry_after(&headers), None);
+        headers.insert(reqwest::header::RETRY_AFTER, " 12 ".parse().unwrap());
+        assert_eq!(retry_after(&headers), Some(Duration::from_secs(12)));
     }
 
     #[tokio::test]

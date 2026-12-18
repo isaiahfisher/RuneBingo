@@ -17,6 +17,7 @@ Discord bot, written in Rust, for managing RuneScape 3 PvM bingo events. It talk
 - `src/runescape/`: Platform API client. It builds its own `reqwest::Client` with the project `User-Agent` set; never create a separate client for RuneScape requests.
 - `docs/runescape-platform-api.md`: notes on the Platform API (endpoints, limits, caveats). Read it before writing API code.
 - `src/wiki/`: RuneScape Wiki importer, run with `cargo run -- import-wiki-items`. It reads the wiki's MediaWiki API (never HTML) and generates `seeds/wiki_items.sql`; it never touches the database. Its configuration (manual boss groupings, exclusions, `api_name` spellings) is at the top of `src/wiki/import.rs`.
+- `src/poller/`: the drop poller, started from `main.rs`. Decisions are pure functions (`schedule.rs`, `limiter.rs`, `decide.rs`) and all I/O goes through the `EventSource` and `PollStore` traits, implemented for Jagex and Postgres in `live.rs`. Poller tests use in-memory fakes and an explicit `now`, never the database or the network.
 - `src/db/`: query functions.
 - `migrations/`: sqlx SQL migrations.
 

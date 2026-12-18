@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -301,39 +301,30 @@ pub struct CountingWindow {
 }
 
 impl CountingWindow {
+    /// Works out a participant's window from their bingo's dates and their own.
+    ///
+    /// The start is the later of the bingo's start and the moment the participant signed up, or
+    /// was last restored after a removal (`rejoined_at`), so a drop from before then does not count
+    /// even if the bingo was already running. The end is the earlier of the bingo's end and the
+    /// moment the participant was removed, so nothing after a removal counts while drops from
+    /// before it are unaffected.
+    pub fn for_participant(
+        bingo_starts_at: DateTime<Utc>,
+        bingo_ends_at: DateTime<Utc>,
+        signed_up_at: DateTime<Utc>,
+        rejoined_at: Option<DateTime<Utc>>,
+        removed_at: Option<DateTime<Utc>>,
+    ) -> Self {
+        Self {
+            starts_at: bingo_starts_at.max(rejoined_at.unwrap_or(signed_up_at)),
+            ends_at: removed_at.map_or(bingo_ends_at, |removed| removed.min(bingo_ends_at)),
+        }
+    }
+
     /// Whether a moment falls inside the window, boundaries included.
     pub fn contains(&self, moment: DateTime<Utc>) -> bool {
         moment >= self.starts_at && moment <= self.ends_at
     }
-}
-
-/// Looks up the period during which a participant's drops count.
-///
-/// The start is the later of the bingo's `starts_at` and the moment the participant signed up,
-/// or was last restored after a removal, so a drop from before then does not count even if the
-/// bingo was already running. The end
-/// is the earlier of the bingo's `ends_at` and the moment the participant was removed, so nothing
-/// that happens after a removal counts, while drops from before it are unaffected.
-///
-/// # Errors
-/// Returns an error if the participant does not exist or the query fails.
-pub async fn window_for_participant(pool: &PgPool, participant_id: i64) -> Result<CountingWindow> {
-    let row = sqlx::query_as::<_, (DateTime<Utc>, DateTime<Utc>)>(
-        "SELECT GREATEST(b.starts_at, COALESCE(p.rejoined_at, p.created_at)),
-                LEAST(b.ends_at, COALESCE(p.removed_at, b.ends_at))
-         FROM pvm_bingo.bingo_participants p
-         JOIN pvm_bingo.bingos b ON b.id = p.bingo_id
-         WHERE p.id = $1",
-    )
-    .bind(participant_id)
-    .fetch_optional(pool)
-    .await
-    .with_context(|| {
-        format!("failed to look up the counting window of participant {participant_id}")
-    })?;
-
-    row.map(|(starts_at, ends_at)| CountingWindow { starts_at, ends_at })
-        .ok_or_else(|| anyhow!("participant {participant_id} does not exist"))
 }
 
 #[cfg(test)]
@@ -794,28 +785,6 @@ mod tests {
         assert_eq!(bingo.fee_for(true), 0);
     }
 
-    async fn participant_signed_up_at(pool: &PgPool, signed_up: &str) -> i64 {
-        let bingo_id: i64 = sqlx::query_scalar(
-            "INSERT INTO pvm_bingo.bingos (name, guild_id, starts_at, ends_at, board_rows, board_columns)
-             VALUES ('Test Bingo', 1, '2026-12-01T00:00:00Z', '2026-12-08T00:00:00Z', 3, 3)
-             ON CONFLICT (guild_id, (LOWER(name))) DO UPDATE SET name = pvm_bingo.bingos.name
-             RETURNING id",
-        )
-        .fetch_one(pool)
-        .await
-        .unwrap();
-
-        sqlx::query_scalar(
-            "INSERT INTO pvm_bingo.bingo_participants (discord_id, bingo_id, created_at)
-             VALUES (1, $1, $2::timestamptz) RETURNING id",
-        )
-        .bind(bingo_id)
-        .bind(signed_up)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-    }
-
     #[test]
     fn a_moment_inside_the_window_is_contained() {
         assert!(window().contains(at("2026-12-04T12:00:00Z")));
@@ -833,71 +802,64 @@ mod tests {
         assert!(!window().contains(at("2026-12-08T00:00:01Z")));
     }
 
-    #[sqlx::test]
-    async fn signing_up_before_the_bingo_starts_uses_the_bingos_start(pool: PgPool) {
-        let id = participant_signed_up_at(&pool, "2026-11-20T09:00:00Z").await;
-
-        assert_eq!(window_for_participant(&pool, id).await.unwrap(), window());
+    fn window_for(
+        signed_up: &str,
+        rejoined: Option<&str>,
+        removed: Option<&str>,
+    ) -> CountingWindow {
+        CountingWindow::for_participant(
+            at("2026-12-01T00:00:00Z"),
+            at("2026-12-08T00:00:00Z"),
+            at(signed_up),
+            rejoined.map(at),
+            removed.map(at),
+        )
     }
 
-    #[sqlx::test]
-    async fn signing_up_during_the_bingo_starts_the_window_at_signup(pool: PgPool) {
-        let id = participant_signed_up_at(&pool, "2026-12-04T12:30:00Z").await;
+    #[test]
+    fn signing_up_before_the_bingo_starts_uses_the_bingos_start() {
+        assert_eq!(window_for("2026-11-20T09:00:00Z", None, None), window());
+    }
 
-        let found = window_for_participant(&pool, id).await.unwrap();
+    #[test]
+    fn signing_up_during_the_bingo_starts_the_window_at_signup() {
+        let found = window_for("2026-12-04T12:30:00Z", None, None);
 
         assert_eq!(found.starts_at, at("2026-12-04T12:30:00Z"));
         assert_eq!(found.ends_at, at("2026-12-08T00:00:00Z"));
     }
 
-    #[sqlx::test]
-    async fn signing_up_after_the_bingo_ends_leaves_nothing_to_count(pool: PgPool) {
-        let id = participant_signed_up_at(&pool, "2026-12-09T00:00:00Z").await;
-
-        let found = window_for_participant(&pool, id).await.unwrap();
+    #[test]
+    fn signing_up_after_the_bingo_ends_leaves_nothing_to_count() {
+        let found = window_for("2026-12-09T00:00:00Z", None, None);
 
         assert!(!found.contains(at("2026-12-05T00:00:00Z")));
         assert!(!found.contains(at("2026-12-09T00:00:00Z")));
         assert!(!found.contains(at("2026-12-10T00:00:00Z")));
     }
 
-    #[sqlx::test]
-    async fn an_unknown_participant_is_an_error(pool: PgPool) {
-        assert!(window_for_participant(&pool, 999).await.is_err());
-    }
-    #[sqlx::test]
-    async fn a_removal_ends_the_counting_window_early(pool: PgPool) {
-        let id = participant_signed_up_at(&pool, "2026-12-02T00:00:00Z").await;
-        sqlx::query(
-            "UPDATE pvm_bingo.bingo_participants
-             SET removed_at = '2026-12-05T00:00:00Z', removed_by = 99 WHERE id = $1",
-        )
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let found = window_for_participant(&pool, id).await.unwrap();
+    #[test]
+    fn a_removal_ends_the_counting_window_early() {
+        let found = window_for("2026-12-02T00:00:00Z", None, Some("2026-12-05T00:00:00Z"));
 
         assert_eq!(found.starts_at, at("2026-12-02T00:00:00Z"));
         assert_eq!(found.ends_at, at("2026-12-05T00:00:00Z"));
     }
 
-    #[sqlx::test]
-    async fn a_removal_after_the_bingo_ends_does_not_extend_the_window(pool: PgPool) {
-        let id = participant_signed_up_at(&pool, "2026-12-02T00:00:00Z").await;
-        sqlx::query(
-            "UPDATE pvm_bingo.bingo_participants
-             SET removed_at = '2027-02-01T00:00:00Z', removed_by = 99 WHERE id = $1",
-        )
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let found = window_for_participant(&pool, id).await.unwrap();
+    #[test]
+    fn a_removal_after_the_bingo_ends_does_not_extend_the_window() {
+        let found = window_for("2026-12-02T00:00:00Z", None, Some("2027-02-01T00:00:00Z"));
 
         assert_eq!(found.ends_at, at("2026-12-08T00:00:00Z"));
+    }
+
+    #[test]
+    fn a_restore_restarts_the_window_and_skips_the_gap() {
+        let found = window_for("2026-11-20T00:00:00Z", Some("2026-12-06T00:00:00Z"), None);
+
+        assert!(!found.contains(at("2026-12-03T00:00:00Z")));
+        assert!(!found.contains(at("2026-12-05T00:00:00Z")));
+        assert!(found.contains(at("2026-12-07T00:00:00Z")));
     }
 
     #[sqlx::test]

@@ -1,6 +1,7 @@
 mod commands;
 mod config;
 mod db;
+mod poller;
 mod runescape;
 mod services;
 mod state;
@@ -19,7 +20,8 @@ use crate::state::Data;
 /// The first command-line argument that runs the wiki item importer instead of the bot.
 const IMPORT_WIKI_ITEMS: &str = "import-wiki-items";
 
-/// Loads configuration, connects to Postgres, then starts the Discord bot.
+/// Loads configuration, connects to Postgres, starts the drop poller unless it is turned off,
+/// then starts the Discord bot.
 ///
 /// Run as `rune_bingo import-wiki-items [OUTPUT]` instead to regenerate the item seed from the
 /// RuneScape Wiki; that needs no configuration and never connects to Discord or the database.
@@ -41,6 +43,19 @@ async fn main() -> Result<()> {
     db::migrate(&pool).await?;
     let runescape = RunescapeClient::new()?;
     let dev_guild_id = config.dev_guild_id;
+    match config.poller {
+        Some(settings) => {
+            let poller = poller::Poller::new(
+                poller::live::PgPollStore { pool: pool.clone() },
+                poller::live::ApiEventSource {
+                    client: runescape.clone(),
+                },
+                settings,
+            );
+            tokio::spawn(poller::run(poller));
+        }
+        None => tracing::info!("drop poller is off (POLLER_ENABLED=false)"),
+    }
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {

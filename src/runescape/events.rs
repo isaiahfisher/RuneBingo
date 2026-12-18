@@ -15,11 +15,10 @@ pub const FINISHED_TRAIL_TYPE: &str = "rs_plog_finished_trail";
 
 /// Top-level body returned by the Player Events endpoint.
 ///
-/// `name` is the canonical display name, which may differ in case from the name requested.
-/// `events` holds at most the 20 most recent events, newest first.
+/// `events` holds at most the 20 most recent events, newest first. The response's `name` field,
+/// the display name as the game spells it, is not read.
 #[derive(Debug, Clone, Deserialize)]
 pub struct PlayerEventsResponse {
-    pub name: String,
     pub events: Vec<PlayerEvent>,
 }
 
@@ -71,16 +70,6 @@ impl DropKind {
             ITEM_FOUND_NOWHERE_TYPE => Some(Self::FoundNowhere),
             FINISHED_TRAIL_TYPE => Some(Self::TreasureTrail),
             _ => None,
-        }
-    }
-
-    /// The API event type string this kind corresponds to, for storing alongside the drop.
-    pub fn event_type(self) -> &'static str {
-        match self {
-            Self::Drop => ITEM_DROP_TYPE,
-            Self::Found => ITEM_FOUND_TYPE,
-            Self::FoundNowhere => ITEM_FOUND_NOWHERE_TYPE,
-            Self::TreasureTrail => FINISHED_TRAIL_TYPE,
         }
     }
 }
@@ -215,7 +204,6 @@ mod tests {
     fn deserialises_the_real_response_shape() {
         let response: PlayerEventsResponse = serde_json::from_str(SAMPLE).unwrap();
 
-        assert_eq!(response.name, "Example");
         assert_eq!(response.events.len(), 14);
         assert_eq!(response.events[0].event_type, ITEM_DROP_TYPE);
         assert_eq!(
@@ -341,15 +329,23 @@ mod tests {
     }
 
     #[test]
-    fn kind_round_trips_through_its_event_type() {
-        for kind in [
-            DropKind::Drop,
-            DropKind::Found,
-            DropKind::FoundNowhere,
-            DropKind::TreasureTrail,
-        ] {
-            assert_eq!(DropKind::from_event_type(kind.event_type()), Some(kind));
-        }
+    fn each_drop_event_type_maps_to_its_kind() {
+        assert_eq!(
+            DropKind::from_event_type(ITEM_DROP_TYPE),
+            Some(DropKind::Drop)
+        );
+        assert_eq!(
+            DropKind::from_event_type(ITEM_FOUND_TYPE),
+            Some(DropKind::Found)
+        );
+        assert_eq!(
+            DropKind::from_event_type(ITEM_FOUND_NOWHERE_TYPE),
+            Some(DropKind::FoundNowhere)
+        );
+        assert_eq!(
+            DropKind::from_event_type(FINISHED_TRAIL_TYPE),
+            Some(DropKind::TreasureTrail)
+        );
         assert_eq!(DropKind::from_event_type("rs_plog_quest"), None);
     }
 

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use sqlx::PgPool;
 
 use crate::db::contains_pattern;
@@ -19,12 +19,16 @@ use crate::runescape::events::clean_item_name;
 /// `RETURNING id` work in a single statement and stays correct when two callers race to create
 /// the same item, at the cost of a redundant row write.
 ///
+/// Only tests create items this way, to set up data. The bot itself never creates an item from a
+/// drop: items come from the wiki seed, and unmatched drop names are only logged.
+///
 /// # Errors
 /// Returns an error if the name is empty after cleaning or the query fails.
+#[cfg(test)]
 pub async fn get_or_create(pool: &PgPool, raw_name: &str) -> Result<i64> {
     let name = clean_item_name(raw_name);
     if name.is_empty() {
-        bail!("item name is empty after cleaning: {raw_name:?}");
+        anyhow::bail!("item name is empty after cleaning: {raw_name:?}");
     }
 
     sqlx::query_scalar::<_, i64>(
@@ -95,6 +99,41 @@ pub async fn search(pool: &PgPool, search: &str, limit: i64, offset: i64) -> Res
     .fetch_all(pool)
     .await
     .with_context(|| format!("failed to search items for {search:?}"))
+}
+
+/// Looks up stored items for drop names, without creating any.
+///
+/// Each name is matched against an item's `name` first and its `api_name` second, ignoring case,
+/// as [`find_by_name`] does. The result maps each matched name, lowercased, to the item's id;
+/// names that match nothing are left out.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn ids_by_name(
+    pool: &PgPool,
+    names: &[String],
+) -> Result<std::collections::HashMap<String, i64>> {
+    if names.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT wanted.name, found.id
+         FROM UNNEST($1::TEXT[]) AS wanted(name)
+         CROSS JOIN LATERAL (
+             SELECT i.id FROM pvm_bingo.items i
+             WHERE LOWER(i.name) = LOWER(wanted.name) OR LOWER(i.api_name) = LOWER(wanted.name)
+             ORDER BY (LOWER(i.name) = LOWER(wanted.name)) DESC, i.id
+             LIMIT 1
+         ) AS found",
+    )
+    .bind(names)
+    .fetch_all(pool)
+    .await
+    .context("failed to look up items for drop names")?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, id)| (name.to_lowercase(), id))
+        .collect())
 }
 
 #[cfg(test)]

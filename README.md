@@ -461,9 +461,12 @@ You need Rust (a recent stable toolchain), Docker, and a Discord application wit
    | Variable | Meaning |
    | --- | --- |
    | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` | Used by `docker-compose.yml` to create the database. Replace `change-me` with a long random password. |
-   | `DATABASE_URL` | How the bot connects. The user, password, port and database name must match the values above. |
+   | `DATABASE_URL` | How the bot connects. The user, password, port and database name must match the values above. Use `127.0.0.1` rather than `localhost`: on Windows, `localhost` costs about two seconds per new connection. |
    | `DISCORD_TOKEN` | The bot token from the Discord Developer Portal. |
    | `DEV_GUILD_ID` | Optional. A server ID for development. See below. |
+   | `POLLER_ENABLED` | Optional, default `true`. Set to `false` to stop the bot polling the Adventurer's Log, for example while testing commands. |
+   | `POLLER_MAX_PARALLEL` | Optional, default 5. How many players are fetched at once, 1 to 5. |
+   | `POLLER_REQUESTS_PER_10S` | Optional, default 5. The most requests the bot starts in any 10 seconds, 1 to 5. |
 
    `.env` is git-ignored. Never commit it.
 
@@ -479,6 +482,17 @@ Slash commands can be registered in two ways:
 - **Without it**, the commands are registered globally, on every server the bot is in. Discord can take up to an hour to show global commands.
 
 Leave `DEV_GUILD_ID` blank in production.
+
+### Drop polling
+
+While a bingo runs, the bot reads each signed-up player's Adventurer's Log and records the drops that count for them. Players need the in-game setting Settings > Gameplay > Chat & Social > RuneMetrics Event Log turned on.
+
+- Each player is polled every 15 minutes. Jagex caches a player's log for up to 10 minutes, so polling faster would only return the same data.
+- At most `POLLER_MAX_PARALLEL` players are fetched at once and at most `POLLER_REQUESTS_PER_10S` requests start in any 10 seconds. If Jagex answers 429 Too Many Requests, all polling pauses: for as long as Jagex asks, or else 30 seconds, doubling on each 429 in a row up to 10 minutes.
+- When a bingo ends, every player gets one final poll at the later of the end and 10 minutes after their last poll, so it sees fresh data from after the end. It always lands within about 10 minutes of the end, and then the bingo's players are no longer polled.
+- A drop is recorded only if it falls in the player's counting window (from the later of the bingo start and their signup or restore, to the end or their removal) and its name matches a stored item, by wiki name or `api_name`, ignoring case. The bot never creates items from drops. Names that match nothing are logged once each, to be checked by hand.
+- Also logged: players the API cannot find (a wrong name or a hidden log), failed requests (retried after 2 minutes), and polls whose whole 20-event feed is newer than the last poll, which means some events may have scrolled out unseen.
+- What the poller remembers between polls is held in memory. After a restart everyone is polled again at once, which is safe because a drop is never stored twice.
 
 ## Development
 
