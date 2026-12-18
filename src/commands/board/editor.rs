@@ -6,10 +6,6 @@ use crate::db::tiles::{NewTile, Target, Tile};
 const DEFAULT_COUNT: i32 = 1;
 const DEFAULT_POINTS: i32 = 1;
 
-/// Identifies a target in the picker: whether it is an item set, and its id. An item and a set
-/// can share an id.
-pub type Key = (bool, i64);
-
 /// The values being worked on for the cell under the cursor, not yet stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pending {
@@ -31,8 +27,6 @@ pub struct Editor {
     cursor: usize,
     pub pending: Pending,
     carry: (i32, i32),
-    pub search: String,
-    pub page: i64,
     pub notice: Option<String>,
 }
 
@@ -63,8 +57,6 @@ impl Editor {
             cursor,
             pending: blank((DEFAULT_COUNT, DEFAULT_POINTS)),
             carry: (DEFAULT_COUNT, DEFAULT_POINTS),
-            search: String::new(),
-            page: 0,
             notice: None,
         };
         editor.reset_pending();
@@ -272,28 +264,6 @@ fn blank((required_count, points): (i32, i32)) -> Pending {
     }
 }
 
-/// The key that identifies a target in the picker.
-pub fn key_of(target: &Target) -> Key {
-    (target.is_set(), target.id())
-}
-
-/// The select menu value for a target: `i:12` for an item and `s:3` for an item set.
-pub fn target_value(target: &Target) -> String {
-    let (is_set, id) = key_of(target);
-    format!("{}:{id}", if is_set { 's' } else { 'i' })
-}
-
-/// Reads a select menu value written by [`target_value`].
-pub fn parse_value(value: &str) -> Option<Key> {
-    let (kind, id) = value.split_once(':')?;
-    let is_set = match kind {
-        "i" => false,
-        "s" => true,
-        _ => return None,
-    };
-    Some((is_set, id.parse().ok()?))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,21 +304,6 @@ mod tests {
             ..bingo()
         };
         Editor::new(bingo, tiles, resume)
-    }
-
-    #[test]
-    fn values_round_trip_and_keep_items_and_sets_apart() {
-        assert_eq!(target_value(&item(12, "a")), "i:12");
-        assert_eq!(target_value(&set(3, "b", 2)), "s:3");
-        assert_eq!(parse_value("i:12"), Some((false, 12)));
-        assert_eq!(parse_value("s:3"), Some((true, 3)));
-    }
-
-    #[test]
-    fn malformed_values_are_ignored() {
-        for value in ["", "12", "x:1", "i:", "i:abc", "s:1:2"] {
-            assert_eq!(parse_value(value), None, "{value}");
-        }
     }
 
     #[test]

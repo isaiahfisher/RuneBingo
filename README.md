@@ -348,7 +348,12 @@ Both open the same private editor, which works through the board one cell at a t
 
 The message shows a grid of the board with a `>` marking the cell you are on, then what that cell holds. For each cell:
 
-1. **Pick the drop** from the menu, which lists the stored items and item sets together, 25 to a page and sorted by name. **Previous page**, **Next page** and **Search** (names containing your text) change what the menu shows.
+1. **Pick the drop** with the menus, which narrow it down in steps:
+   - The first menu, **Where is the drop from?**, chooses a group: the boss sets, split alphabetically into groups that fit one menu (for example *Bosses: Amascut to Kalphite Queen*), **Other item sets** (sets that are not one boss's drops, such as ring, heart and pet sets and sets made with `/itemset build`), and **Other items** (items in no boss set). A boss set is an item set whose name ends in "drops".
+   - The second menu lists what is in that group. Picking an item there picks the drop.
+   - Picking an item set opens a third menu with **Any drop from** the set, which makes the tile count the whole set, followed by each of its items.
+   - **Search** opens a form, and the results (items and sets whose names contain your text) appear as their own group in the first menu. Search with a blank box to stop searching.
+   - A list longer than Discord's 25-option limit is split into pages, with **Previous page** and **Next page** entries inside the menu.
 2. **Amount, points, label** opens a form with how many drops are needed, the points and an optional label. A new cell starts with the amount and points of the last tile you saved, so a board of similar tiles goes quickly.
 3. For an item set, **Counting** switches between total drops and different items. A different-items count cannot ask for more than the set holds.
 4. **Save and next** stores the tile at once and moves to the next cell. On the last cell the button is **Save**.
@@ -364,6 +369,22 @@ Posts the board in the channel. It shows a grid, with each cell showing the tile
 | Option | Meaning |
 | --- | --- |
 | `bingo` | The bingo. |
+
+### `/tile set`
+
+Fills one cell of a board in a single command, for admins who know what they want. **Bingo admin** only, and the reply is private. Whatever the cell held before is replaced, and options you leave out take their defaults. Use `/tile edit` to change some values and keep the rest.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+| `cell` | The cell, such as `R2 C3`. Once a bingo is chosen, suggestions list every cell with what it holds, empty cells first, and typing filters them (`r2c` finds row 2). `2,3` and `2 3` work too. |
+| `drop` | The item or item set to collect. Suggestions search every item and set as you type, and sets show their size. |
+| `required_count` | How many drops are needed, 1 to 100000. Default 1. |
+| `points` | Points the tile is worth, 0 to 100000. Default 1. |
+| `mode` | For item sets only: **Total drops** (the default) or **Different items**. |
+| `label` | A short name for the tile, up to 100 characters. Default none. |
+
+If the options match what the tile already has, nothing is changed and the reply says so.
 
 ### `/tile edit`
 
@@ -405,26 +426,18 @@ Shows the items inside one set, fifteen to a page, with the same Previous and Ne
 
 ### `/itemset build`
 
-Creates a new item set by picking items. **Bingo admin** only.
+Creates a new item set in one command, from the drops you name. **Bingo admin** only, and the reply is private.
 
 | Option | Meaning |
 | --- | --- |
 | `name` | 1 to 100 characters. Must not match an existing set, ignoring case. |
+| `include_set` | Optional. Starts the new set with every item of an existing set, for example to combine two bosses. Suggestions appear as you type. |
+| `item_1` to `item_22` | Optional. One drop each. Suggestions search every stored item as you type. |
+| `more_items` | Optional. Any number of further drops, separated by commas, such as `Bandos hilt, Armadyl hilt`. |
 
 Item sets are shared by every server, so a name can only exist once. A set is a named group of items, such as "GWD1 hilts" or the drops of one boss.
 
-The command opens a private message that lists what you have picked so far, with these controls:
-
-- **The item menu** shows 25 items at a time. Tick an item to add it to the set and untick it to remove it. Picks carry across pages and searches.
-- **Previous and Next** move through the list.
-- **Search** opens a one-box form that narrows the list to items whose name contains your text. Leave the box empty to see everything again. Searching only filters the list, and you cannot type in new items.
-- **Review selection** switches the menu to the items you have picked, so you can untick any you no longer want. **Back to all items** returns to the full list.
-- **Save set** creates the set with the picked items. It is disabled until you pick at least one.
-- **Cancel** discards the draft.
-
-Nothing is stored until you press Save. If the builder is idle for 10 minutes, or the bot restarts, the draft is lost.
-
-Only items already stored in the bot's database can be picked, so the menu is empty until items exist.
+Give at least one drop. Names match an item's name or its Adventurer's Log spelling, ignoring case, and an item named twice is stored once. Only items already stored in the bot's database can be used: if any name is not one, nothing is saved and the reply lists the names to fix. Otherwise the set is created at once and the reply lists what it holds.
 
 Sets cannot be renamed, edited or deleted from Discord. To change a set, build a new one under a new name.
 

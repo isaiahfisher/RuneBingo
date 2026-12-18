@@ -97,18 +97,6 @@ pub async fn search(pool: &PgPool, search: &str, limit: i64, offset: i64) -> Res
     .with_context(|| format!("failed to search items for {search:?}"))
 }
 
-/// Counts the items whose names contain `search`, ignoring case.
-///
-/// # Errors
-/// Returns an error if the query fails.
-pub async fn count_matching(pool: &PgPool, search: &str) -> Result<i64> {
-    sqlx::query_scalar("SELECT COUNT(*) FROM pvm_bingo.items WHERE name ILIKE $1")
-        .bind(contains_pattern(search))
-        .fetch_one(pool)
-        .await
-        .with_context(|| format!("failed to count items for {search:?}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,7 +292,6 @@ mod tests {
             names(&found),
             ["Armadyl hilt", "Bandos hilt", "Zamorak hilt"]
         );
-        assert_eq!(count_matching(&pool, "hilt").await.unwrap(), 3);
     }
 
     #[sqlx::test]
@@ -312,7 +299,6 @@ mod tests {
         seed(&pool, &["Bandos hilt", "Glacor core"]).await;
 
         assert_eq!(search(&pool, "", 25, 0).await.unwrap().len(), 2);
-        assert_eq!(count_matching(&pool, "").await.unwrap(), 2);
     }
 
     #[sqlx::test]

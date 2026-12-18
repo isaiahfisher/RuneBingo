@@ -1,10 +1,13 @@
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use poise::Modal;
+use poise::futures_util::StreamExt;
 use poise::serenity_prelude as serenity;
 use serenity::{
-    ButtonStyle, Colour, ComponentInteractionCollector, CreateActionRow, CreateButton, CreateEmbed,
-    CreateInteractionResponse, CreateInteractionResponseMessage,
+    ButtonStyle, Colour, ComponentInteraction, ComponentInteractionCollector, CreateActionRow,
+    CreateButton, CreateEmbed, CreateInteractionResponse, CreateInteractionResponseMessage,
+    ModalInteraction, ModalInteractionCollector,
 };
 
 use crate::commands::bingo::new_bingo::{BingoInput, build_new_bingo};
@@ -16,9 +19,17 @@ const EDIT_DETAILS: &str = "create-edit-details";
 const EDIT_FEES: &str = "create-edit-fees";
 const CREATE: &str = "create-confirm";
 const CANCEL: &str = "create-cancel";
+const DETAILS_FORM: &str = "create-details-form";
+const FEES_FORM: &str = "create-fees-form";
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_LIFETIME: Duration = Duration::from_secs(14 * 60);
+
+/// Something the person did on the summary: pressed a button, or sent one of its forms.
+enum Event {
+    Press(Box<ComponentInteraction>),
+    Form(Box<ModalInteraction>),
+}
 
 /// The form for the bingo's name, dates and board size.
 ///
@@ -277,6 +288,19 @@ fn screen(
     (embed, rows)
 }
 
+/// Applies a sent form to the draft.
+///
+/// # Errors
+/// Returns a message for the person if the form could not be read.
+fn apply_form(draft: &mut CreateDraft, form: &ModalInteraction) -> Result<(), &'static str> {
+    match form.data.custom_id.as_str() {
+        DETAILS_FORM => draft.apply_details(DetailsForm::parse(form.data.clone())?),
+        FEES_FORM => draft.apply_fees(FeesForm::parse(form.data.clone())?),
+        _ => {}
+    }
+    Ok(())
+}
+
 /// A one-message embed with no buttons, shown when the wizard ends.
 fn closing(title: &str, message: &str) -> CreateEmbed {
     CreateEmbed::new().title(title).description(message)
@@ -289,6 +313,9 @@ fn closing(title: &str, message: &str) -> CreateEmbed {
 /// team size, and Cancel buttons. Nothing is saved until Create. The wizard ends after ten idle
 /// minutes, or fourteen minutes in total, which is as long as Discord lets the bot keep editing
 /// the message.
+///
+/// The edit buttons open their forms without waiting for them. A sent form arrives as its own
+/// event and a dismissed one never does, so closing a form never stops the buttons answering.
 ///
 /// # Errors
 /// Returns an error if Discord rejects a message or the database fails.
@@ -317,46 +344,72 @@ pub async fn run(ctx: Context<'_>, guild_id: i64, mut draft: CreateDraft) -> Res
         )
         .await?;
     let message_id = reply.message().await?.id;
+    let author = ctx.author().id;
+    let mut presses = Box::pin(
+        ComponentInteractionCollector::new(ctx)
+            .message_id(message_id)
+            .author_id(author)
+            .stream(),
+    );
+    let mut forms = Box::pin(
+        ModalInteractionCollector::new(ctx)
+            .message_id(message_id)
+            .author_id(author)
+            .stream(),
+    );
 
     loop {
         let remaining = MAX_LIFETIME.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             break;
         }
-        let Some(press) = ComponentInteractionCollector::new(ctx)
-            .message_id(message_id)
-            .author_id(ctx.author().id)
-            .timeout(remaining.min(IDLE_TIMEOUT))
-            .await
-        else {
+        let event = tokio::select! {
+            press = presses.next() => press.map(|press| Event::Press(Box::new(press))),
+            form = forms.next() => form.map(|form| Event::Form(Box::new(form))),
+            () = tokio::time::sleep(remaining.min(IDLE_TIMEOUT)) => None,
+        };
+        let Some(event) = event else {
             break;
         };
-
         notice = None;
+
+        let press = match event {
+            Event::Form(form) => {
+                if let Err(message) = apply_form(&mut draft, &form) {
+                    notice = Some(message.to_string());
+                }
+                form.create_response(ctx, CreateInteractionResponse::Acknowledge)
+                    .await?;
+                let (embed, rows) = screen(&draft, guild_id, notice.as_deref());
+                reply
+                    .edit(
+                        ctx,
+                        poise::CreateReply::default().embed(embed).components(rows),
+                    )
+                    .await?;
+                continue;
+            }
+            Event::Press(press) => press,
+        };
+
         match press.data.custom_id.as_str() {
             EDIT_DETAILS => {
-                let form = poise::execute_modal_on_component_interaction(
-                    ctx.serenity_context(),
-                    press,
-                    Some(draft.details_form()),
-                    Some(IDLE_TIMEOUT),
-                )
-                .await?;
-                if let Some(form) = form {
-                    draft.apply_details(form);
-                }
+                press
+                    .create_response(
+                        ctx,
+                        DetailsForm::create(Some(draft.details_form()), DETAILS_FORM.to_string()),
+                    )
+                    .await?;
+                continue;
             }
             EDIT_FEES => {
-                let form = poise::execute_modal_on_component_interaction(
-                    ctx.serenity_context(),
-                    press,
-                    Some(draft.fees_form()),
-                    Some(IDLE_TIMEOUT),
-                )
-                .await?;
-                if let Some(form) = form {
-                    draft.apply_fees(form);
-                }
+                press
+                    .create_response(
+                        ctx,
+                        FeesForm::create(Some(draft.fees_form()), FEES_FORM.to_string()),
+                    )
+                    .await?;
+                continue;
             }
             CANCEL => {
                 press

@@ -39,13 +39,6 @@ impl Target {
         }
     }
 
-    /// The id of the item or of the item set.
-    pub fn id(&self) -> i64 {
-        match self {
-            Target::Item { id, .. } | Target::Set { id, .. } => *id,
-        }
-    }
-
     /// Whether this is an item set.
     pub fn is_set(&self) -> bool {
         matches!(self, Target::Set { .. })
@@ -311,7 +304,7 @@ struct TargetRow {
 /// Returns one page of the items and item sets that can become tiles, ordered by name.
 ///
 /// Matching ignores case and an empty `search` lists everything. A set and an item that share a
-/// name list the item first. Use [`count_targets`] with the same `search` to work out the pages.
+/// name list the item first.
 ///
 /// # Errors
 /// Returns an error if the query fails.
@@ -358,21 +351,6 @@ pub async fn search_targets(
             }
         })
         .collect())
-}
-
-/// Counts the items and item sets whose names contain `search`, ignoring case.
-///
-/// # Errors
-/// Returns an error if the query fails.
-pub async fn count_targets(pool: &PgPool, search: &str) -> Result<i64> {
-    sqlx::query_scalar(
-        "SELECT (SELECT COUNT(*) FROM pvm_bingo.items WHERE name ILIKE $1)
-              + (SELECT COUNT(*) FROM pvm_bingo.item_sets WHERE name ILIKE $1)",
-    )
-    .bind(contains_pattern(search))
-    .fetch_one(pool)
-    .await
-    .with_context(|| format!("failed to count tile targets for {search:?}"))
 }
 
 #[cfg(test)]
@@ -539,8 +517,12 @@ mod tests {
         assert!(all_targets[2].is_set());
         assert_eq!(hilts.len(), 3);
         assert_eq!(page[0].name(), "Bandos hilt");
-        assert_eq!(count_targets(&pool, "").await.unwrap(), 3);
-        assert_eq!(count_targets(&pool, "zzz").await.unwrap(), 0);
+        assert!(
+            search_targets(&pool, "zzz", 10, 0)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[sqlx::test]

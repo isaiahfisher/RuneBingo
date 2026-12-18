@@ -5,6 +5,7 @@ mod common;
 mod create_wizard;
 mod donation;
 pub mod errors;
+pub mod events;
 mod itemset;
 mod itemset_build;
 mod money;

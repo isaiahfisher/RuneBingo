@@ -1,5 +1,6 @@
 mod editor;
 mod grid;
+mod picker;
 mod wizard;
 
 use poise::serenity_prelude as serenity;
@@ -73,9 +74,10 @@ fn board_text(rows: usize, columns: usize, tiles: &[Tile]) -> String {
 
 /// Starts building a bingo's board, one cell at a time, in a private editor.
 ///
-/// For each cell you pick a drop from the stored items and item sets, set how many are needed,
-/// the points and an optional label, then save and move on. Each tile is stored as you save it.
-/// Use `/board edit` instead when the board already has tiles.
+/// For each cell you pick a boss (or another group) and then its drop, or search by name, set how
+/// many are needed, the points and an optional label, then save and move on. Each tile is stored
+/// as you save it. Use `/board edit` instead when the board already has tiles, or `/tile set` to
+/// fill one cell from a single command.
 #[poise::command(
     slash_command,
     guild_only,
@@ -108,7 +110,8 @@ pub async fn create(
 /// Reopens the board editor on a bingo's current board.
 ///
 /// The editor starts on the first empty cell, so a half-built board carries on where it stopped.
-/// Use Jump to cell to go to any other cell, or `/tile edit` to change one cell from the command.
+/// Use Jump to cell to go to any other cell, or `/tile set` and `/tile edit` to change one cell
+/// from a command.
 #[poise::command(
     slash_command,
     guild_only,

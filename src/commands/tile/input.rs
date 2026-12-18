@@ -196,6 +196,78 @@ pub fn parse_tile_form(
     ))
 }
 
+/// Reads a cell typed or chosen in `/tile set`, such as `R2 C3`, `r2c3`, `2,3` or `2 3`.
+///
+/// Returns the one-based row and column, or `None` unless the text holds exactly two numbers.
+/// Whether the cell is on the board is checked later with [`cell_of`].
+pub fn parse_cell(text: &str) -> Option<(i64, i64)> {
+    let numbers: Vec<i64> = text
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    match numbers.as_slice() {
+        [row, column] => Some((*row, *column)),
+        _ => None,
+    }
+}
+
+/// The drop named in `/tile set`: an item or an item set chosen from the suggestions, or text the
+/// admin typed without choosing one, which may name either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropName<'a> {
+    Item(&'a str),
+    Set(&'a str),
+    Either(&'a str),
+}
+
+const ITEM_DROP_PREFIX: &str = "item:";
+const SET_DROP_PREFIX: &str = "set:";
+
+/// The value a `/tile set` drop suggestion submits for a target, such as `item:Bandos hilt`.
+pub fn drop_value(target: &Target) -> String {
+    let prefix = if target.is_set() {
+        SET_DROP_PREFIX
+    } else {
+        ITEM_DROP_PREFIX
+    };
+    format!("{prefix}{}", target.name())
+}
+
+/// Reads a drop value written by [`drop_value`], or plain typed text.
+pub fn parse_drop(value: &str) -> DropName<'_> {
+    if let Some(name) = value.strip_prefix(ITEM_DROP_PREFIX) {
+        DropName::Item(name)
+    } else if let Some(name) = value.strip_prefix(SET_DROP_PREFIX) {
+        DropName::Set(name)
+    } else {
+        DropName::Either(value)
+    }
+}
+
+/// Checks the amount, points and label given to `/tile set`, filling in the defaults.
+///
+/// A missing count or points is 1 and a missing or blank label means none. Errors state the limit
+/// that was broken.
+pub fn check_tile_values(
+    required_count: Option<i64>,
+    points: Option<i64>,
+    label: Option<&str>,
+) -> Result<(i32, i32, Option<String>), String> {
+    Ok((
+        required_count
+            .map(|value| bounded(value, 1, "The required count"))
+            .transpose()?
+            .unwrap_or(DEFAULT_COUNT),
+        points
+            .map(|value| bounded(value, 0, "The points"))
+            .transpose()?
+            .unwrap_or(DEFAULT_POINTS),
+        label.map(clean_label).transpose()?.flatten(),
+    ))
+}
+
 /// Builds the tile to store for a cell from a chosen target and the typed values.
 ///
 /// `mode` only matters for an item set, where a distinct count cannot ask for more different
@@ -583,6 +655,48 @@ mod tests {
         );
         assert!(parse_tile_form("1", "100001", "").is_err());
         assert!(parse_tile_form("1", "1", &"x".repeat(101)).is_err());
+    }
+
+    #[test]
+    fn cells_are_read_in_any_common_spelling() {
+        for text in ["R2 C3", "r2c3", "2,3", "2 3", " row 2, column 3 "] {
+            assert_eq!(parse_cell(text), Some((2, 3)), "{text}");
+        }
+        for text in ["", "R2", "1 2 3", "R99999999999999999999 C1"] {
+            assert_eq!(parse_cell(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn drop_values_round_trip_and_typed_text_can_be_either() {
+        assert_eq!(drop_value(&item()), "item:Bandos hilt");
+        assert_eq!(drop_value(&set(4)), "set:Hilts");
+        assert_eq!(
+            parse_drop("item:Bandos hilt"),
+            DropName::Item("Bandos hilt")
+        );
+        assert_eq!(parse_drop("set:Hilts"), DropName::Set("Hilts"));
+        assert_eq!(parse_drop("bandos"), DropName::Either("bandos"));
+    }
+
+    #[test]
+    fn tile_values_default_to_one_and_are_bounded() {
+        assert_eq!(check_tile_values(None, None, None), Ok((1, 1, None)));
+        assert_eq!(
+            check_tile_values(Some(3), Some(0), Some("  Hilt  hunt ")),
+            Ok((3, 0, Some("Hilt hunt".to_string())))
+        );
+        assert_eq!(check_tile_values(None, None, Some("   ")), Ok((1, 1, None)));
+        assert!(
+            check_tile_values(Some(0), None, None)
+                .unwrap_err()
+                .contains("required count")
+        );
+        assert!(
+            check_tile_values(None, Some(-1), None)
+                .unwrap_err()
+                .contains("points")
+        );
     }
 
     #[test]

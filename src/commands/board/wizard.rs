@@ -1,26 +1,26 @@
 use std::time::Duration;
 
-use anyhow::Result;
+use poise::futures_util::StreamExt;
 use poise::serenity_prelude as serenity;
 use serenity::{
-    ComponentInteractionCollector, ComponentInteractionDataKind, CreateActionRow, CreateButton,
-    CreateEmbed, CreateInputText, CreateInteractionResponse, CreateInteractionResponseMessage,
-    CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, InputTextStyle,
+    ActionRowComponent, ComponentInteraction, ComponentInteractionCollector,
+    ComponentInteractionDataKind, CreateActionRow, CreateButton, CreateEmbed, CreateInputText,
+    CreateInteractionResponse, CreateInteractionResponseMessage, CreateModal, CreateSelectMenu,
+    CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse, InputTextStyle,
+    ModalInteraction, ModalInteractionCollector,
 };
 
-use crate::commands::board::editor::{Editor, parse_value, target_value};
+use crate::commands::board::editor::Editor;
 use crate::commands::board::grid::render_grid;
-use crate::commands::common::{Responder, close_message, plural, truncate_label};
-use crate::commands::pagination::{clamp_page, page_count};
+use crate::commands::board::picker::{Menu, Picker};
+use crate::commands::common::{Responder, close_message, plural};
 use crate::commands::tile::input::parse_tile_form;
 use crate::commands::tile::messages::cell_label;
+use crate::db::catalog;
 use crate::db::count_mode::CountMode;
 use crate::db::tiles::{self, Target};
 use crate::state::{Context, Error};
 
-const PICK: &str = "board-pick";
-const PAGE_PREVIOUS: &str = "board-page-previous";
-const PAGE_NEXT: &str = "board-page-next";
 const SEARCH: &str = "board-search";
 const FORM: &str = "board-form";
 const MODE: &str = "board-mode";
@@ -30,15 +30,16 @@ const SAVE: &str = "board-save";
 const CLEAR: &str = "board-clear";
 const DONE: &str = "board-done";
 
-const PER_PAGE: i64 = 25;
+const SEARCH_FORM: &str = "board-search-form";
+const AMOUNT_FORM: &str = "board-amount-form";
+const JUMP_FORM: &str = "board-jump-form";
+
 const IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 
-/// The picker's one-line description of an option, shown under its name in the menu.
-fn option_description(target: &Target) -> String {
-    match target {
-        Target::Item { .. } => "Single item".to_string(),
-        Target::Set { size, .. } => format!("Item set · {}", plural(*size, "item")),
-    }
+/// Something the admin did in the editor: pressed a control, or sent one of its forms.
+enum Event {
+    Press(Box<ComponentInteraction>),
+    Form(Box<ModalInteraction>),
 }
 
 /// How the cell's drop and amount read, for example "2× Bandos hilt" or "3 different from Hilts".
@@ -60,25 +61,30 @@ fn requirement_text(editor: &Editor) -> String {
     }
 }
 
-/// Fetches the picker's targets for the editor's current search and page.
-///
-/// The page is pulled into range first, since a search can leave it past the end. Returns the
-/// targets and the number of pages.
-async fn load_page(pool: &sqlx::PgPool, editor: &mut Editor) -> Result<(Vec<Target>, i64)> {
-    let total = tiles::count_targets(pool, &editor.search).await?;
-    let total_pages = page_count(total, PER_PAGE);
-    editor.page = clamp_page(editor.page, total_pages);
-    let shown =
-        tiles::search_targets(pool, &editor.search, PER_PAGE, editor.page * PER_PAGE).await?;
-    Ok((shown, total_pages))
+/// A picker menu as a Discord select menu.
+fn select_row(menu: Menu) -> CreateActionRow {
+    let options = menu
+        .options
+        .into_iter()
+        .map(|option| {
+            CreateSelectMenuOption::new(option.label, option.value)
+                .description(option.description)
+                .default_selection(option.selected)
+        })
+        .collect();
+    CreateActionRow::SelectMenu(
+        CreateSelectMenu::new(menu.custom_id, CreateSelectMenuKind::String { options })
+            .placeholder(menu.placeholder)
+            .min_values(1)
+            .max_values(1),
+    )
 }
 
 /// The embed and controls for the cell under the cursor.
-fn screen(
-    editor: &Editor,
-    page_targets: &[Target],
-    total_pages: i64,
-) -> (CreateEmbed, Vec<CreateActionRow>) {
+///
+/// Discord allows five rows of controls: up to three picker menus, then the cell's settings, then
+/// moving and saving.
+fn screen(editor: &Editor, picker: &Picker) -> (CreateEmbed, Vec<CreateActionRow>) {
     let (row, column) = editor.cursor_cell();
     let rows = editor.bingo.board_rows.max(0) as usize;
     let columns = editor.bingo.board_columns.max(0) as usize;
@@ -105,58 +111,30 @@ fn screen(
     if let Some(label) = &editor.pending.label {
         description.push_str(&format!(" · labelled **{label}**"));
     }
+    if let Some(empty) = picker.empty_message() {
+        description.push_str(&format!("\n{empty}"));
+    }
     if let Some(notice) = &editor.notice {
         description.push_str(&format!("\n⚠️ {notice}"));
     }
 
-    let showing = if editor.search.is_empty() {
-        "All items and sets".to_string()
-    } else {
-        format!("Matching \"{}\"", editor.search)
-    };
-    let picker = if page_targets.is_empty() {
-        format!("{showing} · nothing to show")
-    } else {
-        format!("{showing} · page {} of {total_pages}", editor.page + 1)
-    };
     let embed = CreateEmbed::new()
         .title(format!("Board: {}", editor.bingo.name))
         .description(description)
         .footer(serenity::CreateEmbedFooter::new(format!(
-            "{} of {} filled · {picker}",
+            "{} of {} filled · pick where the drop is from, then the drop",
             editor.filled(),
             plural(editor.cells() as i64, "cell"),
         )));
 
-    let mut components = Vec::new();
-    if !page_targets.is_empty() {
-        let chosen = editor.pending.target.as_ref();
-        let options = page_targets
-            .iter()
-            .map(|target| {
-                CreateSelectMenuOption::new(truncate_label(target.name()), target_value(target))
-                    .description(option_description(target))
-                    .default_selection(chosen == Some(target))
-            })
-            .collect::<Vec<_>>();
-        components.push(CreateActionRow::SelectMenu(
-            CreateSelectMenu::new(PICK, CreateSelectMenuKind::String { options })
-                .placeholder("Pick the drop for this cell")
-                .min_values(1)
-                .max_values(1),
-        ));
-    }
-    components.push(CreateActionRow::Buttons(vec![
-        CreateButton::new(PAGE_PREVIOUS)
-            .label("Previous page")
-            .disabled(editor.page <= 0),
-        CreateButton::new(PAGE_NEXT)
-            .label("Next page")
-            .disabled(editor.page >= total_pages - 1),
-        CreateButton::new(SEARCH).label("Search"),
-    ]));
+    let mut components: Vec<CreateActionRow> = picker
+        .menus(editor.pending.target.as_ref())
+        .into_iter()
+        .map(select_row)
+        .collect();
 
     let mut settings = vec![
+        CreateButton::new(SEARCH).label("Search"),
         CreateButton::new(FORM)
             .label("Amount, points, label")
             .style(serenity::ButtonStyle::Primary),
@@ -198,20 +176,149 @@ fn closing_screen(title: &str, message: &str) -> CreateEmbed {
     CreateEmbed::new().title(title).description(message)
 }
 
-/// Runs the board editor until the admin presses Done or it times out.
+/// A one-line text input for a form, optionally filled in already.
+fn text_input(label: &str, custom_id: &str, value: &str, required: bool) -> CreateActionRow {
+    CreateActionRow::InputText(
+        CreateInputText::new(InputTextStyle::Short, label, custom_id)
+            .value(value)
+            .required(required),
+    )
+}
+
+/// The form a button opens, if it opens one.
+fn form_for(custom_id: &str, editor: &Editor, picker: &Picker) -> Option<CreateModal> {
+    let pending = &editor.pending;
+    match custom_id {
+        SEARCH => Some(
+            CreateModal::new(SEARCH_FORM, "Search items and sets").components(vec![text_input(
+                "Name contains (blank to stop searching)",
+                "text",
+                picker.search_text(),
+                false,
+            )]),
+        ),
+        FORM => Some(
+            CreateModal::new(AMOUNT_FORM, "Amount, points and label").components(vec![
+                text_input(
+                    "Drops needed",
+                    "count",
+                    &pending.required_count.to_string(),
+                    true,
+                ),
+                text_input("Points", "points", &pending.points.to_string(), true),
+                text_input(
+                    "Label (optional)",
+                    "label",
+                    pending.label.as_deref().unwrap_or(""),
+                    false,
+                ),
+            ]),
+        ),
+        JUMP => Some(
+            CreateModal::new(JUMP_FORM, "Jump to a cell").components(vec![
+                text_input("Row", "row", "", true),
+                text_input("Column", "column", "", true),
+            ]),
+        ),
+        _ => None,
+    }
+}
+
+/// The text typed into each field of a sent form, in order.
+fn form_values(form: &ModalInteraction) -> Vec<String> {
+    form.data
+        .components
+        .iter()
+        .flat_map(|row| &row.components)
+        .filter_map(|component| match component {
+            ActionRowComponent::InputText(input) => Some(input.value.clone().unwrap_or_default()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Applies a sent form to the editor, leaving a notice when what was typed is not usable.
+fn apply_form(form: &ModalInteraction, editor: &mut Editor, picker: &mut Picker) {
+    let values = form_values(form);
+    let value = |index: usize| values.get(index).map(String::as_str).unwrap_or("");
+    match form.data.custom_id.as_str() {
+        SEARCH_FORM => picker.search(value(0)),
+        AMOUNT_FORM => match parse_tile_form(value(0), value(1), value(2)) {
+            Ok((count, points, label)) => editor.apply_form(count, points, label),
+            Err(message) => editor.notice = Some(message),
+        },
+        JUMP_FORM => {
+            let number = |index: usize| value(index).trim().parse::<i64>().ok();
+            match (number(0), number(1)) {
+                (Some(row), Some(column)) => {
+                    if let Err(message) = editor.jump(row, column) {
+                        editor.notice = Some(message);
+                    }
+                }
+                _ => editor.notice = Some("Row and column must be whole numbers.".to_string()),
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Replaces the editor message with the current screen, answering the interaction directly.
+fn update_response(editor: &Editor, picker: &Picker) -> CreateInteractionResponse {
+    let (embed, components) = screen(editor, picker);
+    CreateInteractionResponse::UpdateMessage(
+        CreateInteractionResponseMessage::new()
+            .embed(embed)
+            .components(components),
+    )
+}
+
+/// Saves or clears the cell under the cursor and records what happened in the notice.
 ///
-/// The editor works through the board one cell at a time. For the cell under the cursor, the admin
-/// picks a drop from a searchable menu of stored items and item sets, sets the amount, points and
-/// label in a form, and saves. Every save is written to the database at once and the cursor moves
-/// on, so nothing is lost if the editor is closed or the bot restarts.
+/// # Errors
+/// Returns an error if the database rejects the change.
+async fn store(pool: &sqlx::PgPool, custom_id: &str, editor: &mut Editor) -> anyhow::Result<()> {
+    if custom_id == CLEAR {
+        let (row, column) = editor.cursor_cell();
+        tiles::clear(pool, editor.bingo.id, row, column).await?;
+        editor.cleared();
+        editor.notice = Some(format!("Cleared {}.", cell_label(row, column)));
+        return Ok(());
+    }
+    match editor.build() {
+        Ok(new_tile) => {
+            let placement = tiles::place(pool, &new_tile).await?;
+            let cell = cell_label(placement.tile.row, placement.tile.column);
+            editor.saved(placement.tile);
+            editor.notice = Some(if editor.next() {
+                format!("Saved {cell}.")
+            } else {
+                format!("Saved {cell}, the last cell. Press Done when you are finished.")
+            });
+        }
+        Err(message) => editor.notice = Some(message),
+    }
+    Ok(())
+}
+
+/// Runs the board editor until the admin presses Done or leaves it idle for fifteen minutes.
+///
+/// The editor works through the board one cell at a time. The admin picks the cell's drop with
+/// the [`Picker`] menus or a typed search, sets the amount, points and label in a form, and saves.
+/// Every save is written to the database at once and the cursor moves on, so nothing is lost if
+/// the editor is closed or the bot restarts.
+///
+/// The item catalog is loaded once, so menu presses are answered at once from memory. Save and
+/// Clear acknowledge the press before touching the database, so Discord's three-second limit is
+/// never at risk. Forms are opened without waiting for them: a sent form arrives as its own event,
+/// and a dismissed one simply never does, so the editor keeps answering every other control.
 ///
 /// # Errors
 /// Returns an error if the database or Discord rejects a request.
 pub async fn run(ctx: Context<'_>, mut editor: Editor) -> Result<(), Error> {
     let pool = &ctx.data().db;
+    let mut picker = Picker::new(catalog::load(pool).await?);
 
-    let (mut page_targets, mut total_pages) = load_page(pool, &mut editor).await?;
-    let (embed, components) = screen(&editor, &page_targets, total_pages);
+    let (embed, components) = screen(&editor, &picker);
     let reply = ctx
         .send(
             poise::CreateReply::default()
@@ -221,167 +328,105 @@ pub async fn run(ctx: Context<'_>, mut editor: Editor) -> Result<(), Error> {
         )
         .await?;
     let message_id = reply.message().await?.id;
+    let author = ctx.author().id;
+    let mut presses = Box::pin(
+        ComponentInteractionCollector::new(ctx)
+            .message_id(message_id)
+            .author_id(author)
+            .stream(),
+    );
+    let mut forms = Box::pin(
+        ModalInteractionCollector::new(ctx)
+            .message_id(message_id)
+            .author_id(author)
+            .stream(),
+    );
     let mut last = None;
 
-    while let Some(press) = ComponentInteractionCollector::new(ctx)
-        .message_id(message_id)
-        .author_id(ctx.author().id)
-        .timeout(IDLE_TIMEOUT)
-        .await
-    {
-        let mut modal_response = None;
-        last = Some(Responder::Component(Box::new(press.clone())));
+    loop {
+        let event = tokio::select! {
+            press = presses.next() => press.map(|press| Event::Press(Box::new(press))),
+            form = forms.next() => form.map(|form| Event::Form(Box::new(form))),
+            () = tokio::time::sleep(IDLE_TIMEOUT) => None,
+        };
+        let Some(event) = event else {
+            break;
+        };
         editor.notice = None;
 
-        match press.data.custom_id.as_str() {
-            PICK => {
-                if let ComponentInteractionDataKind::StringSelect { values } = &press.data.kind {
-                    let chosen = values.first().and_then(|value| parse_value(value));
-                    let found = page_targets
-                        .iter()
-                        .find(|target| Some((target.is_set(), target.id())) == chosen);
-                    if let Some(target) = found {
-                        editor.pick(target.clone());
-                    }
-                }
+        match event {
+            Event::Form(form) => {
+                apply_form(&form, &mut editor, &mut picker);
+                form.create_response(ctx, update_response(&editor, &picker))
+                    .await?;
+                last = Some(Responder::Modal(form));
             }
-            PAGE_PREVIOUS => editor.page -= 1,
-            PAGE_NEXT => editor.page += 1,
-            SEARCH => {
-                let modal = serenity::CreateQuickModal::new("Search items and sets")
-                    .timeout(IDLE_TIMEOUT)
-                    .field(
-                        CreateInputText::new(InputTextStyle::Short, "Name contains", "")
-                            .required(false),
-                    );
-                match press.quick_modal(ctx.serenity_context(), modal).await? {
-                    Some(response) => {
-                        let typed = response.inputs.first().cloned().unwrap_or_default();
-                        editor.search = typed.trim().to_string();
-                        editor.page = 0;
-                        modal_response = Some(response.interaction);
-                    }
-                    None => continue,
+            Event::Press(press) => {
+                let custom_id = press.data.custom_id.clone();
+                if let Some(modal) = form_for(&custom_id, &editor, &picker) {
+                    press
+                        .create_response(ctx, CreateInteractionResponse::Modal(modal))
+                        .await?;
+                    last = Some(Responder::Component(press));
+                    continue;
                 }
-            }
-            FORM => {
-                let modal = serenity::CreateQuickModal::new("Amount, points and label")
-                    .timeout(IDLE_TIMEOUT)
-                    .field(
-                        CreateInputText::new(InputTextStyle::Short, "Drops needed", "")
-                            .value(editor.pending.required_count.to_string()),
-                    )
-                    .field(
-                        CreateInputText::new(InputTextStyle::Short, "Points", "")
-                            .value(editor.pending.points.to_string()),
-                    )
-                    .field(
-                        CreateInputText::new(InputTextStyle::Short, "Label (optional)", "")
-                            .required(false)
-                            .value(editor.pending.label.clone().unwrap_or_default()),
-                    );
-                match press.quick_modal(ctx.serenity_context(), modal).await? {
-                    Some(response) => {
-                        let input = |index: usize| {
-                            response.inputs.get(index).map(String::as_str).unwrap_or("")
-                        };
-                        match parse_tile_form(input(0), input(1), input(2)) {
-                            Ok((count, points, label)) => editor.apply_form(count, points, label),
-                            Err(message) => editor.notice = Some(message),
-                        }
-                        modal_response = Some(response.interaction);
+                match custom_id.as_str() {
+                    SAVE | CLEAR => {
+                        press.defer(ctx).await?;
+                        store(pool, &custom_id, &mut editor).await?;
+                        let (embed, components) = screen(&editor, &picker);
+                        press
+                            .edit_response(
+                                ctx,
+                                EditInteractionResponse::new()
+                                    .embed(embed)
+                                    .components(components),
+                            )
+                            .await?;
                     }
-                    None => continue,
-                }
-            }
-            MODE => editor.toggle_mode(),
-            JUMP => {
-                let modal = serenity::CreateQuickModal::new("Jump to a cell")
-                    .timeout(IDLE_TIMEOUT)
-                    .field(CreateInputText::new(InputTextStyle::Short, "Row", ""))
-                    .field(CreateInputText::new(InputTextStyle::Short, "Column", ""));
-                match press.quick_modal(ctx.serenity_context(), modal).await? {
-                    Some(response) => {
-                        let number = |index: usize| {
-                            response
-                                .inputs
-                                .get(index)
-                                .and_then(|text| text.trim().parse::<i64>().ok())
-                        };
-                        match (number(0), number(1)) {
-                            (Some(row), Some(column)) => {
-                                if let Err(message) = editor.jump(row, column) {
-                                    editor.notice = Some(message);
-                                }
+                    DONE => {
+                        let message = format!(
+                            "**{}** has {} of {} on its board. See it with `/board show`, and carry on with `/board edit` or `/tile set`.",
+                            editor.bingo.name,
+                            editor.filled(),
+                            plural(editor.cells() as i64, "cell"),
+                        );
+                        press
+                            .create_response(
+                                ctx,
+                                CreateInteractionResponse::UpdateMessage(
+                                    CreateInteractionResponseMessage::new()
+                                        .embed(closing_screen("Board editor closed", &message))
+                                        .components(Vec::new()),
+                                ),
+                            )
+                            .await?;
+                        return Ok(());
+                    }
+                    other => {
+                        match other {
+                            MODE => editor.toggle_mode(),
+                            PREVIOUS => {
+                                editor.previous();
                             }
                             _ => {
-                                editor.notice =
-                                    Some("Row and column must be whole numbers.".to_string());
+                                if let ComponentInteractionDataKind::StringSelect { values } =
+                                    &press.data.kind
+                                {
+                                    let value = values.first().map(String::as_str).unwrap_or("");
+                                    if let Some(target) = picker.handle(other, value) {
+                                        editor.pick(target);
+                                    }
+                                }
                             }
                         }
-                        modal_response = Some(response.interaction);
-                    }
-                    None => continue,
-                }
-            }
-            PREVIOUS => {
-                editor.previous();
-            }
-            SAVE => match editor.build() {
-                Ok(new_tile) => {
-                    let placement = tiles::place(pool, &new_tile).await?;
-                    let cell = cell_label(placement.tile.row, placement.tile.column);
-                    editor.saved(placement.tile);
-                    editor.notice = Some(format!("Saved {cell}."));
-                    if !editor.next() {
-                        editor.notice = Some(format!(
-                            "Saved {cell}, the last cell. Press Done when you are finished."
-                        ));
+                        press
+                            .create_response(ctx, update_response(&editor, &picker))
+                            .await?;
                     }
                 }
-                Err(message) => editor.notice = Some(message),
-            },
-            CLEAR => {
-                let (row, column) = editor.cursor_cell();
-                tiles::clear(pool, editor.bingo.id, row, column).await?;
-                editor.cleared();
-                editor.notice = Some(format!("Cleared {}.", cell_label(row, column)));
+                last = Some(Responder::Component(press));
             }
-            DONE => {
-                let message = format!(
-                    "**{}** has {} of {} on its board. See it with `/board show`, and carry on with `/board edit`.",
-                    editor.bingo.name,
-                    editor.filled(),
-                    plural(editor.cells() as i64, "cell"),
-                );
-                press
-                    .create_response(
-                        ctx,
-                        CreateInteractionResponse::UpdateMessage(
-                            CreateInteractionResponseMessage::new()
-                                .embed(closing_screen("Board editor closed", &message))
-                                .components(Vec::new()),
-                        ),
-                    )
-                    .await?;
-                return Ok(());
-            }
-            _ => {}
-        }
-
-        (page_targets, total_pages) = load_page(pool, &mut editor).await?;
-        let (embed, components) = screen(&editor, &page_targets, total_pages);
-        let response = CreateInteractionResponse::UpdateMessage(
-            CreateInteractionResponseMessage::new()
-                .embed(embed)
-                .components(components),
-        );
-        match modal_response {
-            Some(modal) => {
-                last = Some(Responder::Modal(Box::new(modal.clone())));
-                modal.create_response(ctx, response).await?
-            }
-            None => press.create_response(ctx, response).await?,
         }
     }
 
@@ -405,22 +450,6 @@ mod tests {
 
     fn editor() -> Editor {
         Editor::new(bingo(), Vec::new(), false)
-    }
-
-    #[test]
-    fn options_describe_items_and_sets() {
-        let item = Target::Item {
-            id: 1,
-            name: "a".to_string(),
-        };
-        let set = Target::Set {
-            id: 2,
-            name: "b".to_string(),
-            size: 4,
-        };
-
-        assert_eq!(option_description(&item), "Single item");
-        assert_eq!(option_description(&set), "Item set · 4 items");
     }
 
     #[test]
@@ -449,5 +478,18 @@ mod tests {
             requirement_text(&editor),
             "2 different from **Hilts** (a set of 4)"
         );
+    }
+
+    #[test]
+    fn only_the_search_amount_and_jump_buttons_open_forms() {
+        let editor = editor();
+        let picker = Picker::new(crate::db::catalog::Catalog::default());
+
+        for id in [SEARCH, FORM, JUMP] {
+            assert!(form_for(id, &editor, &picker).is_some(), "{id}");
+        }
+        for id in [MODE, PREVIOUS, SAVE, CLEAR, DONE, "board-browse"] {
+            assert!(form_for(id, &editor, &picker).is_none(), "{id}");
+        }
     }
 }

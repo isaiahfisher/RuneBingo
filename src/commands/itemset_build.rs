@@ -1,61 +1,12 @@
-use std::time::Duration;
+use std::collections::HashSet;
 
-use anyhow::Result;
-use poise::serenity_prelude as serenity;
-use serenity::{
-    ComponentInteractionCollector, ComponentInteractionDataKind, CreateActionRow, CreateButton,
-    CreateEmbed, CreateInputText, CreateInteractionResponse, CreateInteractionResponseMessage,
-    CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, InputTextStyle,
-};
-
-use crate::commands::common::{Responder, close_message, reply_private, truncate_label};
-use crate::commands::pagination::{clamp_page, page_count};
+use crate::commands::common::{autocomplete_item_name, autocomplete_set_name, reply_private};
 use crate::db::item_sets::{self, CreateOutcome};
 use crate::db::items::{self, Item};
 use crate::state::{Context, Error};
 
-const PICK: &str = "build-pick";
-const PREVIOUS: &str = "build-previous";
-const NEXT: &str = "build-next";
-const SEARCH: &str = "build-search";
-const TOGGLE: &str = "build-toggle";
-const SAVE: &str = "build-save";
-const CANCEL: &str = "build-cancel";
-
-const PER_PAGE: i64 = 25;
 const MAX_NAME_CHARS: usize = 100;
-const MAX_LISTED_IN_EMBED: usize = 30;
-const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
-
-/// Which items the picker shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Source {
-    AllItems,
-    Selection,
-}
-
-/// Everything the builder remembers between button presses.
-///
-/// The draft lives only in the running bot: nothing is written to the database until Save.
-struct Draft {
-    name: String,
-    selected: Vec<Item>,
-    search: String,
-    source: Source,
-    page: i64,
-}
-
-impl Draft {
-    fn new(name: String) -> Self {
-        Self {
-            name,
-            selected: Vec::new(),
-            search: String::new(),
-            source: Source::AllItems,
-            page: 0,
-        }
-    }
-}
+const MAX_REPLY_CHARS: usize = 1900;
 
 /// Trims a set name and checks it fits the database rules, with a message for the user if not.
 fn clean_set_name(input: &str) -> Result<String, String> {
@@ -68,299 +19,229 @@ fn clean_set_name(input: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
-/// Applies a select-menu submission to the selection.
+/// Every drop name given to the command, in the order given, trimmed and with repeats dropped.
 ///
-/// The menu only shows one page, so a submission speaks only for the items on that page: items
-/// from `page_items` that were chosen are added, and ones that were left unticked are removed.
-/// Items from other pages are never touched. The result stays sorted by name.
-fn apply_selection(selected: &mut Vec<Item>, page_items: &[Item], chosen_ids: &[i64]) {
-    selected.retain(|item| !page_items.iter().any(|shown| shown.id == item.id));
-    selected.extend(
-        page_items
-            .iter()
-            .filter(|shown| chosen_ids.contains(&shown.id))
-            .cloned(),
-    );
-    selected.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then(a.id.cmp(&b.id))
-    });
+/// `slots` are the one-item options and `more` is the comma-separated list. Blank entries are
+/// skipped, and a repeat is any name already seen, ignoring case.
+fn drop_names(slots: &[Option<String>], more: Option<&str>) -> Vec<String> {
+    let listed = more.into_iter().flat_map(|text| text.split(','));
+    let mut seen = HashSet::new();
+    slots
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .chain(listed)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .filter(|name| seen.insert(name.to_lowercase()))
+        .map(str::to_string)
+        .collect()
 }
 
-/// Fetches the items to show for the draft's current source and page.
-///
-/// The draft's page is pulled into range first, since a search or a removal can leave it past
-/// the end. Returns the items and the number of pages.
-async fn load_page(pool: &sqlx::PgPool, draft: &mut Draft) -> Result<(Vec<Item>, i64)> {
-    match draft.source {
-        Source::AllItems => {
-            let total = items::count_matching(pool, &draft.search).await?;
-            let total_pages = page_count(total, PER_PAGE);
-            draft.page = clamp_page(draft.page, total_pages);
-            let shown = items::search(pool, &draft.search, PER_PAGE, draft.page * PER_PAGE).await?;
-            Ok((shown, total_pages))
-        }
-        Source::Selection => {
-            let total_pages = page_count(draft.selected.len() as i64, PER_PAGE);
-            draft.page = clamp_page(draft.page, total_pages);
-            let start = (draft.page * PER_PAGE) as usize;
-            let shown = draft
-                .selected
-                .iter()
-                .skip(start)
-                .take(PER_PAGE as usize)
-                .cloned()
-                .collect();
-            Ok((shown, total_pages))
+/// Adds items to `chosen` unless an item with the same id is already there.
+fn add_unique(chosen: &mut Vec<Item>, found: impl IntoIterator<Item = Item>) {
+    for item in found {
+        if !chosen.iter().any(|existing| existing.id == item.id) {
+            chosen.push(item);
         }
     }
 }
 
-/// Builds the embed and controls for the current state of the draft.
-fn screen(
-    draft: &Draft,
-    page_items: &[Item],
-    total_pages: i64,
-) -> (CreateEmbed, Vec<CreateActionRow>) {
-    let mut description = format!("**{} selected**", draft.selected.len());
-    for item in draft.selected.iter().take(MAX_LISTED_IN_EMBED) {
-        description.push_str(&format!("\n• {}", item.name));
+/// Joins lines into a list for a reply, cutting it short with a count of the rest so the message
+/// stays under Discord's limit.
+fn bounded_list(lines: &[String], budget: usize) -> String {
+    let mut text = String::new();
+    for (shown, line) in lines.iter().enumerate() {
+        if text.chars().count() + line.chars().count() + 1 > budget {
+            text.push_str(&format!("…and {} more", lines.len() - shown));
+            return text;
+        }
+        text.push_str(line);
+        text.push('\n');
     }
-    if draft.selected.len() > MAX_LISTED_IN_EMBED {
-        description.push_str(&format!(
-            "\n…and {} more",
-            draft.selected.len() - MAX_LISTED_IN_EMBED
-        ));
-    }
-
-    let showing = match draft.source {
-        Source::AllItems if draft.search.is_empty() => "All items".to_string(),
-        Source::AllItems => format!("Items matching \"{}\"", draft.search),
-        Source::Selection => "Your selection".to_string(),
-    };
-    let footer = if page_items.is_empty() {
-        format!("{showing} · nothing to show")
-    } else {
-        format!("{showing} · page {} of {total_pages}", draft.page + 1)
-    };
-
-    let embed = CreateEmbed::new()
-        .title(format!("Building: {}", draft.name))
-        .description(description)
-        .footer(serenity::CreateEmbedFooter::new(footer));
-
-    let mut rows = Vec::new();
-    if !page_items.is_empty() {
-        let options = page_items
-            .iter()
-            .map(|item| {
-                CreateSelectMenuOption::new(truncate_label(&item.name), item.id.to_string())
-                    .default_selection(draft.selected.iter().any(|chosen| chosen.id == item.id))
-            })
-            .collect::<Vec<_>>();
-        let max = options.len() as u8;
-        rows.push(CreateActionRow::SelectMenu(
-            CreateSelectMenu::new(PICK, CreateSelectMenuKind::String { options })
-                .placeholder("Tick the items to include")
-                .min_values(0)
-                .max_values(max),
-        ));
-    }
-
-    let toggle_label = match draft.source {
-        Source::AllItems => format!("Review selection ({})", draft.selected.len()),
-        Source::Selection => "Back to all items".to_string(),
-    };
-    rows.push(CreateActionRow::Buttons(vec![
-        CreateButton::new(PREVIOUS)
-            .label("Previous")
-            .disabled(draft.page <= 0),
-        CreateButton::new(NEXT)
-            .label("Next")
-            .disabled(draft.page >= total_pages - 1),
-        CreateButton::new(SEARCH)
-            .label("Search")
-            .disabled(draft.source == Source::Selection),
-        CreateButton::new(TOGGLE).label(toggle_label),
-    ]));
-    rows.push(CreateActionRow::Buttons(vec![
-        CreateButton::new(SAVE)
-            .label("Save set")
-            .style(serenity::ButtonStyle::Success)
-            .disabled(draft.selected.is_empty()),
-        CreateButton::new(CANCEL)
-            .label("Cancel")
-            .style(serenity::ButtonStyle::Danger),
-    ]));
-
-    (embed, rows)
+    text.trim_end().to_string()
 }
 
-/// An embed with a title and message and no controls, shown when the builder ends.
-fn closing_screen(title: &str, message: &str) -> CreateEmbed {
-    CreateEmbed::new().title(title).description(message)
+/// The reply when some drop names match no stored item, so nothing was saved.
+fn unknown_message(unknown: &[String]) -> String {
+    let lines: Vec<String> = unknown.iter().map(|name| format!("• {name}")).collect();
+    format!(
+        "Nothing was saved. {} not stored items, so pick names from the suggestions:\n{}",
+        if unknown.len() == 1 {
+            "This name is"
+        } else {
+            "These names are"
+        },
+        bounded_list(&lines, MAX_REPLY_CHARS)
+    )
 }
 
-/// Builds a new item set by picking items from the ones the bot already knows.
+/// The reply after the set was created, listing what it holds.
+fn created_message(name: &str, chosen: &[Item]) -> String {
+    let lines: Vec<String> = chosen
+        .iter()
+        .map(|item| format!("• {}", item.name))
+        .collect();
+    let noun = if chosen.len() == 1 { "item" } else { "items" };
+    format!(
+        "Created **{name}** with {} {noun}:\n{}",
+        chosen.len(),
+        bounded_list(&lines, MAX_REPLY_CHARS)
+    )
+}
+
+/// Creates a new item set from drops named in the command.
 ///
-/// A private message shows the items chosen so far and a menu of 25 items per page, searchable
-/// by name. Ticking items on a page adds them and unticking removes them, and picks carry across
-/// pages and searches. Nothing is saved until Save, and the draft is lost if the bot restarts or
-/// ten idle minutes pass. Items are never typed in: they must already exist.
+/// Every `item` option suggests stored items as you type, and `more_items` takes any number of
+/// further names separated by commas, so a set of any size fits in one command. `include_set`
+/// starts from the items of an existing set, for example to combine two bosses. Names match an
+/// item's name or its Adventurer's Log spelling, ignoring case, and repeats are stored once. If any
+/// name is not a stored item, nothing is saved and the reply lists the names to fix. Item sets
+/// cannot be changed after they are created, because tiles rely on their size.
 #[poise::command(
     slash_command,
     guild_only,
     check = "crate::commands::access::bingo_admin"
 )]
+#[allow(clippy::too_many_arguments)]
 pub async fn build(
     ctx: Context<'_>,
     #[description = "Name for the new set, unique across all sets"] name: String,
+    #[description = "Start from every item of an existing set"]
+    #[autocomplete = "autocomplete_set_name"]
+    include_set: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_1: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_2: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_3: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_4: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_5: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_6: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_7: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_8: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_9: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_10: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_11: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_12: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_13: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_14: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_15: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_16: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_17: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_18: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_19: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_20: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_21: Option<String>,
+    #[description = "A drop to include"]
+    #[autocomplete = "autocomplete_item_name"]
+    item_22: Option<String>,
+    #[description = "Any number of further drops, separated by commas"] more_items: Option<String>,
 ) -> Result<(), Error> {
     let pool = &ctx.data().db;
 
     let name = match clean_set_name(&name) {
         Ok(name) => name,
-        Err(message) => {
-            reply_private(ctx, message).await?;
-            return Ok(());
-        }
+        Err(message) => return reply_private(ctx, message).await,
     };
     if item_sets::find_by_name(pool, &name).await?.is_some() {
-        reply_private(ctx, format!("An item set named **{name}** already exists.")).await?;
-        return Ok(());
+        return reply_private(ctx, format!("An item set named **{name}** already exists.")).await;
     }
 
-    let mut draft = Draft::new(name);
-    let (mut page_items, mut total_pages) = load_page(pool, &mut draft).await?;
-    let (embed, rows) = screen(&draft, &page_items, total_pages);
-    let reply = ctx
-        .send(
-            poise::CreateReply::default()
-                .embed(embed)
-                .components(rows)
-                .ephemeral(true),
-        )
-        .await?;
-    let message_id = reply.message().await?.id;
-    let mut last = None;
-
-    while let Some(press) = ComponentInteractionCollector::new(ctx)
-        .message_id(message_id)
-        .author_id(ctx.author().id)
-        .timeout(IDLE_TIMEOUT)
-        .await
-    {
-        let mut modal_response = None;
-        last = Some(Responder::Component(Box::new(press.clone())));
-
-        match press.data.custom_id.as_str() {
-            PICK => {
-                if let ComponentInteractionDataKind::StringSelect { values } = &press.data.kind {
-                    let chosen: Vec<i64> = values
-                        .iter()
-                        .filter_map(|value| value.parse().ok())
-                        .collect();
-                    apply_selection(&mut draft.selected, &page_items, &chosen);
-                }
-            }
-            PREVIOUS => draft.page -= 1,
-            NEXT => draft.page += 1,
-            TOGGLE => {
-                draft.source = match draft.source {
-                    Source::AllItems => Source::Selection,
-                    Source::Selection => Source::AllItems,
-                };
-                draft.page = 0;
-            }
-            SEARCH => {
-                let modal = serenity::CreateQuickModal::new("Search items")
-                    .timeout(IDLE_TIMEOUT)
-                    .field(
-                        CreateInputText::new(InputTextStyle::Short, "Name contains", "")
-                            .required(false),
-                    );
-                match press.quick_modal(ctx.serenity_context(), modal).await? {
-                    Some(response) => {
-                        draft.search = response.inputs.first().cloned().unwrap_or_default();
-                        draft.search = draft.search.trim().to_string();
-                        draft.page = 0;
-                        modal_response = Some(response.interaction);
-                    }
-                    None => continue,
-                }
-            }
-            SAVE => {
-                let ids: Vec<i64> = draft.selected.iter().map(|item| item.id).collect();
-                let embed = match item_sets::create_with_items(pool, &draft.name, &ids).await? {
-                    CreateOutcome::Created(_) => closing_screen(
-                        "Item set created",
-                        &format!("**{}** now holds {} items.", draft.name, ids.len()),
-                    ),
-                    CreateOutcome::NameTaken => closing_screen(
-                        "Not saved",
-                        &format!(
-                            "A set named **{}** was created while you were building. Nothing was saved.",
-                            draft.name
-                        ),
-                    ),
-                };
-                press
-                    .create_response(
-                        ctx,
-                        CreateInteractionResponse::UpdateMessage(
-                            CreateInteractionResponseMessage::new()
-                                .embed(embed)
-                                .components(Vec::new()),
-                        ),
-                    )
-                    .await?;
-                return Ok(());
-            }
-            CANCEL => {
-                press
-                    .create_response(
-                        ctx,
-                        CreateInteractionResponse::UpdateMessage(
-                            CreateInteractionResponseMessage::new()
-                                .embed(closing_screen("Cancelled", "Nothing was saved."))
-                                .components(Vec::new()),
-                        ),
-                    )
-                    .await?;
-                return Ok(());
-            }
-            _ => {}
-        }
-
-        (page_items, total_pages) = load_page(pool, &mut draft).await?;
-        let (embed, rows) = screen(&draft, &page_items, total_pages);
-        let response = CreateInteractionResponse::UpdateMessage(
-            CreateInteractionResponseMessage::new()
-                .embed(embed)
-                .components(rows),
+    let mut chosen = Vec::new();
+    if let Some(set_name) = include_set {
+        let Some(set) = item_sets::find_by_name(pool, &set_name).await? else {
+            return reply_private(
+                ctx,
+                format!(
+                    "There is no item set named **{}** to include. Nothing was saved.",
+                    set_name.trim()
+                ),
+            )
+            .await;
+        };
+        add_unique(
+            &mut chosen,
+            item_sets::items_in(pool, set.id, set.item_count, 0).await?,
         );
-        match modal_response {
-            Some(modal) => {
-                last = Some(Responder::Modal(Box::new(modal.clone())));
-                modal.create_response(ctx, response).await?
-            }
-            None => press.create_response(ctx, response).await?,
-        }
     }
 
-    close_message(
-        ctx,
-        &reply,
-        last.as_ref(),
-        closing_screen(
-            "Timed out",
-            "The builder was idle for too long. Nothing was saved.",
-        ),
-    )
-    .await;
-    Ok(())
+    let slots = [
+        item_1, item_2, item_3, item_4, item_5, item_6, item_7, item_8, item_9, item_10, item_11,
+        item_12, item_13, item_14, item_15, item_16, item_17, item_18, item_19, item_20, item_21,
+        item_22,
+    ];
+    let mut unknown = Vec::new();
+    for drop in drop_names(&slots, more_items.as_deref()) {
+        match items::find_by_name(pool, &drop).await? {
+            Some(item) => add_unique(&mut chosen, [item]),
+            None => unknown.push(drop),
+        }
+    }
+    if !unknown.is_empty() {
+        return reply_private(ctx, unknown_message(&unknown)).await;
+    }
+    if chosen.is_empty() {
+        return reply_private(
+            ctx,
+            "Give at least one drop in the `item` options, `more_items` or `include_set`.",
+        )
+        .await;
+    }
+
+    let ids: Vec<i64> = chosen.iter().map(|item| item.id).collect();
+    match item_sets::create_with_items(pool, &name, &ids).await? {
+        CreateOutcome::Created(_) => reply_private(ctx, created_message(&name, &chosen)).await,
+        CreateOutcome::NameTaken => {
+            reply_private(
+                ctx,
+                format!(
+                    "A set named **{name}** was just created by someone else. Nothing was saved."
+                ),
+            )
+            .await
+        }
+    }
 }
 
 #[cfg(test)]
@@ -374,8 +255,8 @@ mod tests {
         }
     }
 
-    fn ids(items: &[Item]) -> Vec<i64> {
-        items.iter().map(|item| item.id).collect()
+    fn slot(name: &str) -> Option<String> {
+        Some(name.to_string())
     }
 
     #[test]
@@ -387,56 +268,60 @@ mod tests {
     }
 
     #[test]
-    fn ticking_items_adds_them_in_name_order() {
-        let page = vec![
-            item(1, "Armadyl hilt"),
-            item(2, "Bandos hilt"),
-            item(3, "Core"),
+    fn drop_names_come_from_the_slots_then_the_list_without_blanks_or_repeats() {
+        let slots = [
+            slot(" Bandos hilt "),
+            None,
+            slot("Armadyl hilt"),
+            slot("  "),
         ];
-        let mut selected = Vec::new();
 
-        apply_selection(&mut selected, &page, &[3, 1]);
+        let names = drop_names(&slots, Some("Zamorak hilt, bandos HILT,, Saradomin hilt ,"));
 
-        assert_eq!(ids(&selected), [1, 3]);
+        assert_eq!(
+            names,
+            [
+                "Bandos hilt",
+                "Armadyl hilt",
+                "Zamorak hilt",
+                "Saradomin hilt"
+            ]
+        );
     }
 
     #[test]
-    fn unticking_an_item_on_the_page_removes_it() {
-        let page = vec![item(1, "Armadyl hilt"), item(2, "Bandos hilt")];
-        let mut selected = page.clone();
-
-        apply_selection(&mut selected, &page, &[2]);
-
-        assert_eq!(ids(&selected), [2]);
+    fn no_drops_gives_no_names() {
+        assert!(drop_names(&[None, None], None).is_empty());
+        assert!(drop_names(&[], Some(" , ,")).is_empty());
     }
 
     #[test]
-    fn picks_from_other_pages_are_left_alone() {
-        let page = vec![item(2, "Bandos hilt")];
-        let mut selected = vec![item(1, "Armadyl hilt"), item(9, "Zamorak hilt")];
+    fn the_same_item_is_only_added_once() {
+        let mut chosen = vec![item(1, "Bandos hilt")];
 
-        apply_selection(&mut selected, &page, &[2]);
+        add_unique(
+            &mut chosen,
+            [item(1, "Bandos hilt"), item(2, "Armadyl hilt")],
+        );
 
-        assert_eq!(ids(&selected), [1, 2, 9]);
+        assert_eq!(chosen.len(), 2);
     }
 
     #[test]
-    fn submitting_nothing_clears_only_the_visible_page() {
-        let page = vec![item(2, "Bandos hilt")];
-        let mut selected = vec![item(1, "Armadyl hilt"), item(2, "Bandos hilt")];
+    fn replies_list_the_names_and_stay_short() {
+        let created = created_message("Hilts", &[item(1, "Bandos hilt"), item(2, "Armadyl hilt")]);
+        assert_eq!(
+            created,
+            "Created **Hilts** with 2 items:\n• Bandos hilt\n• Armadyl hilt"
+        );
 
-        apply_selection(&mut selected, &page, &[]);
+        let one = unknown_message(&["Bandos hlt".to_string()]);
+        assert!(one.contains("This name is not"));
+        assert!(one.ends_with("• Bandos hlt"));
 
-        assert_eq!(ids(&selected), [1]);
-    }
-
-    #[test]
-    fn ids_that_are_not_on_the_page_are_ignored() {
-        let page = vec![item(1, "Armadyl hilt")];
-        let mut selected = Vec::new();
-
-        apply_selection(&mut selected, &page, &[1, 42]);
-
-        assert_eq!(ids(&selected), [1]);
+        let many: Vec<String> = (0..500).map(|index| format!("Item {index}")).collect();
+        let long = unknown_message(&many);
+        assert!(long.chars().count() < 2000);
+        assert!(long.contains("more"));
     }
 }

@@ -1,4 +1,5 @@
 pub mod bingos;
+pub mod catalog;
 pub mod count_mode;
 pub mod donations;
 pub mod drops;

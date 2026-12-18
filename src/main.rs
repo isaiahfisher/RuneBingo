@@ -46,6 +46,7 @@ async fn main() -> Result<()> {
         .options(poise::FrameworkOptions {
             commands: commands::all(),
             on_error: |error| Box::pin(commands::errors::on_error(error)),
+            event_handler: |_framework, event| Box::pin(commands::events::on_event(event)),
             ..Default::default()
         })
         .setup(move |ctx, ready, framework| {
