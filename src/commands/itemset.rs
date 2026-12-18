@@ -2,6 +2,7 @@ use poise::serenity_prelude as serenity;
 use serenity::CreateEmbed;
 
 use crate::commands::common::{autocomplete_set_name, reply_private};
+use crate::commands::help::group_help;
 use crate::commands::itemset_build::{build, clean_set_name};
 use crate::commands::itemset_subset::{self, MAX_ITEMS};
 use crate::commands::pagination::{PageView, page_count, paged_reply};
@@ -16,7 +17,7 @@ const ITEMS_PER_PAGE: i64 = 15;
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("list", "show", "build", "subset"),
+    subcommands("list", "show", "build", "subset", "group_help"),
     subcommand_required
 )]
 pub async fn itemset(_ctx: Context<'_>) -> Result<(), Error> {

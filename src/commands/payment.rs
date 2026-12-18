@@ -6,6 +6,7 @@ use crate::commands::common::{
     reply_private,
 };
 use crate::commands::donation::{donation, donation_remove, donations};
+use crate::commands::help::group_help;
 use crate::commands::money::{format_gp, format_gp_short};
 use crate::commands::pagination::{PageView, page_count, paged_reply};
 use crate::db::bingos::Bingo;
@@ -43,7 +44,8 @@ impl PaymentFilter {
         "list",
         "donation",
         "donations",
-        "donation_remove"
+        "donation_remove",
+        "group_help"
     ),
     subcommand_required
 )]

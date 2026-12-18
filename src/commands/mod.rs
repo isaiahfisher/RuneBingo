@@ -7,6 +7,7 @@ mod create_wizard;
 mod donation;
 pub mod errors;
 pub mod events;
+mod help;
 mod itemset;
 mod itemset_build;
 mod itemset_subset;
@@ -32,6 +33,7 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         bingo::bingo(),
         board::board(),
         claim::drop_command(),
+        help::help(),
         itemset::itemset(),
         payment::payment(),
         team::team(),

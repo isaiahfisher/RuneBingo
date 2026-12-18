@@ -7,6 +7,7 @@ use crate::commands::common::{
     autocomplete_bingo_name, find_active_participant_or_reply, find_bingo_or_reply,
     find_participant_or_reply, guild_id_of, plural, reply_private, suggestions,
 };
+use crate::commands::help::group_help;
 use crate::commands::pagination::{PageView, page_count, paged_reply};
 use crate::db::bingos::{self, Bingo};
 use crate::db::teams::{
@@ -26,7 +27,16 @@ const MAX_MEMBER_TEXT_CHARS: usize = 700;
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("create", "assign", "unassign", "rename", "delete", "size", "list"),
+    subcommands(
+        "create",
+        "assign",
+        "unassign",
+        "rename",
+        "delete",
+        "size",
+        "list",
+        "group_help"
+    ),
     subcommand_required
 )]
 pub async fn team(_ctx: Context<'_>) -> Result<(), Error> {

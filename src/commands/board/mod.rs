@@ -13,6 +13,7 @@ use crate::commands::board::status::status;
 use crate::commands::common::{
     autocomplete_bingo_name, find_bingo_or_reply, plural, reply_private,
 };
+use crate::commands::help::group_help;
 use crate::commands::tile::messages::tile_line;
 use crate::db::tiles::{self, Tile};
 use crate::state::{Context, Error};
@@ -26,7 +27,7 @@ const MAX_DESCRIPTION_CHARS: usize = 4000;
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("create", "edit", "show", "status"),
+    subcommands("create", "edit", "show", "status", "group_help"),
     subcommand_required
 )]
 pub async fn board(_ctx: Context<'_>) -> Result<(), Error> {

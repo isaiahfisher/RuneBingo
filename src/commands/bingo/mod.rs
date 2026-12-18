@@ -11,6 +11,7 @@ use crate::commands::bingo::drops::drops;
 use crate::commands::bingo::info::info;
 use crate::commands::bingo::leaderboard::leaderboard;
 use crate::commands::bingo::list::list;
+use crate::commands::help::group_help;
 use crate::commands::relink::relink;
 use crate::commands::remove::{remove, restore};
 use crate::commands::ruleset::ruleset;
@@ -32,7 +33,8 @@ use crate::state::{Context, Error};
         "relink",
         "leaderboard",
         "drops",
-        "ruleset"
+        "ruleset",
+        "group_help"
     ),
     subcommand_required
 )]

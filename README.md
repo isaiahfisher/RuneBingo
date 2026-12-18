@@ -14,6 +14,12 @@ Commands marked **Bingo admin** are for people with the **Manage Server** permis
 
 Replies "Pong!" in the channel. Use it to check that the bot is online.
 
+### `/help`
+
+Explains how to use the bot, in private pages with **Previous** and **Next** buttons: what the bot does, the steps for running a bingo, the steps for taking part, how scoring works, and a list of every command.
+
+Every command group also has its own help: `/bingo help`, `/board help`, `/tile help`, `/team help`, `/payment help`, `/itemset help` and `/drop help`. Each starts with an overview of that area, then explains every subcommand, says whether it is for everyone or for bingo admins, and lists its options. The details come from the commands' own definitions, so they stay in step with the bot. `/payment help` is for bingo admins, like the rest of `/payment`.
+
 ### `/bingo create`
 
 Creates a bingo on this server. **Bingo admin** only. There are two ways to use it:

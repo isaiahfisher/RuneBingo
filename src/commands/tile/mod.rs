@@ -8,6 +8,7 @@ use crate::commands::common::{
     autocomplete_bingo_name, autocomplete_item_name, autocomplete_set_name, find_bingo_or_reply,
     guild_id_of, reply_private, truncate_label,
 };
+use crate::commands::help::group_help;
 use crate::commands::tile::input::{
     DropName, TargetChoice, TargetSource, TileEdit, cell_of, check_tile_values, drop_value,
     new_tile_for, parse_cell, parse_drop,
@@ -45,7 +46,7 @@ impl From<CountModeChoice> for CountMode {
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("set", "edit"),
+    subcommands("set", "edit", "group_help"),
     subcommand_required
 )]
 pub async fn tile(_ctx: Context<'_>) -> Result<(), Error> {

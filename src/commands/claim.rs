@@ -8,6 +8,7 @@ use crate::commands::common::{
     author_id, autocomplete_bingo_name, db_id, find_bingo_or_reply, guild_id_of, reply_private,
     truncate_label,
 };
+use crate::commands::help::group_help;
 use crate::commands::team::string_option;
 use crate::commands::tile::messages::cell_label;
 use crate::db::bingos::{self, Bingo};
@@ -214,7 +215,7 @@ async fn autocomplete_tile(ctx: Context<'_>, partial: &str) -> CreateAutocomplet
     slash_command,
     guild_only,
     rename = "drop",
-    subcommands("claim"),
+    subcommands("claim", "group_help"),
     subcommand_required
 )]
 pub async fn drop_command(_ctx: Context<'_>) -> Result<(), Error> {
