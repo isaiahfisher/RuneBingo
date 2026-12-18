@@ -1,14 +1,17 @@
 mod editor;
 mod grid;
+mod import;
+pub(crate) mod json;
 mod picker;
 pub(crate) mod status;
 mod wizard;
 
 use poise::serenity_prelude as serenity;
-use serenity::{CreateEmbed, CreateEmbedFooter};
+use serenity::{Attachment, CreateAttachment, CreateEmbed, CreateEmbedFooter};
 
 use crate::commands::board::editor::Editor;
 use crate::commands::board::grid::render_grid;
+use crate::commands::board::import::{Source, export_file_name};
 use crate::commands::board::status::status;
 use crate::commands::common::{
     autocomplete_bingo_name, find_bingo_or_reply, plural, reply_private,
@@ -20,14 +23,14 @@ use crate::state::{Context, Error};
 
 const MAX_DESCRIPTION_CHARS: usize = 4000;
 
-/// Build, edit and show the board of a bingo, and see how a team is doing on it.
+/// Build, edit, show and export the board of a bingo, and see how a team is doing on it.
 ///
-/// `show` and `status` are open to everyone. `create` and `edit` need Manage Server or a role
+/// `show`, `status` and `export` are open to everyone. `create` and `edit` need Manage Server or a role
 /// named `bingo_admin`, each carrying its own check because the group also holds public commands.
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("create", "edit", "show", "status", "group_help"),
+    subcommands("create", "edit", "show", "status", "export", "group_help"),
     subcommand_required
 )]
 pub async fn board(_ctx: Context<'_>) -> Result<(), Error> {
@@ -54,7 +57,7 @@ fn cell_texts(rows: usize, columns: usize, tiles: &[Tile]) -> Vec<Option<String>
 ///
 /// The lines are cut off with a count of the ones left out so the text stays under Discord's
 /// embed limit.
-fn board_text(rows: usize, columns: usize, tiles: &[Tile]) -> String {
+pub(crate) fn board_text(rows: usize, columns: usize, tiles: &[Tile]) -> String {
     let mut text = render_grid(rows, columns, &cell_texts(rows, columns, tiles))
         .map(|grid| format!("{grid}\n"))
         .unwrap_or_default();
@@ -75,12 +78,13 @@ fn board_text(rows: usize, columns: usize, tiles: &[Tile]) -> String {
     text.trim_end().to_string()
 }
 
-/// Starts building a bingo's board, one cell at a time, in a private editor.
+/// Builds a bingo's board, in a private editor one cell at a time or all at once from JSON.
 ///
 /// For each cell you pick a boss (or another group) and then its drop, or search by name, set how
-/// many are needed and an optional label, then save and move on. Each tile is stored
-/// as you save it. Use `/board edit` instead when the board already has tiles, or `/tile set` to
-/// fill one cell from a single command.
+/// many are needed and an optional label, then save and move on. Each tile is stored as you save
+/// it. Give `json` or `json_file` instead to build the whole board in one go: the bot checks it,
+/// shows a preview, and saves it all when you press Save. See `/help topic:Board JSON format`.
+/// Use `/board edit` when the board already has tiles, or `/tile set` to fill one cell.
 #[poise::command(
     slash_command,
     guild_only,
@@ -91,7 +95,19 @@ pub async fn create(
     #[description = "The bingo"]
     #[autocomplete = "autocomplete_bingo_name"]
     bingo: String,
+    #[description = "The whole board as JSON, to skip the editor. See /help topic:Board JSON format"]
+    json: Option<String>,
+    #[description = "The whole board as a .json file, for boards too big to paste into json"]
+    json_file: Option<Attachment>,
 ) -> Result<(), Error> {
+    let source = match (&json, &json_file) {
+        (Some(_), Some(_)) => {
+            return reply_private(ctx, "Give `json` or `json_file`, not both.").await;
+        }
+        (Some(text), None) => Some(Source::Text(text)),
+        (None, Some(file)) => Some(Source::File(file)),
+        (None, None) => None,
+    };
     let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
         return Ok(());
     };
@@ -107,7 +123,10 @@ pub async fn create(
         )
         .await;
     }
-    wizard::run(ctx, Editor::new(bingo, placed, false)).await
+    match source {
+        Some(source) => import::run(ctx, bingo, source).await,
+        None => wizard::run(ctx, Editor::new(bingo, placed, false)).await,
+    }
 }
 
 /// Reopens the board editor on a bingo's current board.
@@ -169,6 +188,48 @@ pub async fn show(
             plural((rows * columns) as i64, "cell")
         )));
     ctx.send(poise::CreateReply::default().embed(embed)).await?;
+    Ok(())
+}
+
+/// Sends a bingo's board as a JSON file, in the format `/board create` reads.
+///
+/// Use it to copy a board to another bingo, or as a template to edit. The reply is private.
+#[poise::command(slash_command, guild_only)]
+pub async fn export(
+    ctx: Context<'_>,
+    #[description = "The bingo"]
+    #[autocomplete = "autocomplete_bingo_name"]
+    bingo: String,
+) -> Result<(), Error> {
+    let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
+        return Ok(());
+    };
+    let placed = tiles::all(&ctx.data().db, bingo.id).await?;
+    if placed.is_empty() {
+        return reply_private(
+            ctx,
+            format!(
+                "**{}** has no board yet, so there is nothing to export.",
+                bingo.name
+            ),
+        )
+        .await;
+    }
+    let file = CreateAttachment::bytes(
+        json::export(&placed).into_bytes(),
+        export_file_name(&bingo.name),
+    );
+    ctx.send(
+        poise::CreateReply::default()
+            .content(format!(
+                "The board of **{}**, {}. Edit it and pass it to `/board create json_file:` to build the same board in another bingo.",
+                bingo.name,
+                plural(placed.len() as i64, "tile")
+            ))
+            .attachment(file)
+            .ephemeral(true),
+    )
+    .await?;
     Ok(())
 }
 

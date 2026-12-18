@@ -18,6 +18,10 @@ Replies "Pong!" in the channel. Use it to check that the bot is online.
 
 Explains how to use the bot, in private pages with **Previous** and **Next** buttons: what the bot does, the steps for running a bingo, the steps for taking part, how scoring works, and a list of every command.
 
+| Option | Meaning |
+| --- | --- |
+| `topic` | Optional. **How to use the bot** (the default) or **Board JSON format**, which explains the JSON that `/board create` accepts. |
+
 Every command group also has its own help: `/bingo help`, `/board help`, `/tile help`, `/team help`, `/payment help`, `/itemset help` and `/drop help`. Each starts with an overview of that area, then explains every subcommand, says whether it is for everyone or for bingo admins, and lists its options. The details come from the commands' own definitions, so they stay in step with the bot. `/payment help` is for bingo admins, like the rest of `/payment`.
 
 ### `/bingo create`
@@ -410,11 +414,11 @@ Shows a bingo's teams alphabetically, five to a page, with each team's members. 
 
 ### `/board`
 
-The board of a bingo: a grid of tiles, each asking the team to collect a number of drops of one item, or from an item set. Every completed tile is worth 1 point; see [Scoring](#scoring). `/board show` and `/board status` are open to everyone, and `/board create` and `/board edit` are **Bingo admin** only. Tiles are made from the items and item sets the bot already stores, so build sets with `/itemset build` first. Changing a board never affects drops already recorded, and it works on a bingo that has ended too.
+The board of a bingo: a grid of tiles, each asking the team to collect a number of drops of one item, or from an item set. Every completed tile is worth 1 point; see [Scoring](#scoring). `/board show`, `/board status` and `/board export` are open to everyone, and `/board create` and `/board edit` are **Bingo admin** only. Tiles are made from the items and item sets the bot already stores, so build sets with `/itemset build` first. Changing a board never affects drops already recorded, and it works on a bingo that has ended too.
 
 #### `/board create` and `/board edit`
 
-Both open the same private editor, which works through the board one cell at a time. `/board create` is for a bingo with no tiles yet and starts on the first cell, and it refuses a bingo that already has tiles. `/board edit` opens the editor on the current board and starts on the first empty cell, so a half-built board carries on where it stopped. If every cell is filled, it starts on the first cell.
+Both open the same private editor, which works through the board one cell at a time. `/board create` can also build the whole board from JSON instead; see [Building a board from JSON](#building-a-board-from-json). `/board create` is for a bingo with no tiles yet and starts on the first cell, and it refuses a bingo that already has tiles. `/board edit` opens the editor on the current board and starts on the first empty cell, so a half-built board carries on where it stopped. If every cell is filled, it starts on the first cell.
 
 | Option | Meaning |
 | --- | --- |
@@ -436,6 +440,60 @@ Other buttons: **Previous cell** moves back, **Jump to cell** asks for a row and
 
 Every tile is written to the database when you save it, so nothing is lost if you close the editor, if it times out after 15 idle minutes, or if the bot restarts. Resume with `/board edit`.
 
+#### Building a board from JSON
+
+`/board create` can build the whole board in one go instead of opening the editor. **Bingo admin** only, and every reply is private.
+
+| Option | Meaning |
+| --- | --- |
+| `json` | The board as JSON, pasted into the option. Discord allows up to 6,000 characters. |
+| `json_file` | The board as an attached `.json` file, up to 64 KB, for boards too long to paste. Give `json` or `json_file`, not both. |
+
+What happens:
+
+1. The bot reads the JSON and checks every tile against the board size and the stored items and sets.
+2. If anything is wrong, **nothing is saved**. The reply lists every problem with the tile it is in (up to 15, then a count of the rest), so you can fix them all at once.
+3. Otherwise you get a private preview of the board, drawn like `/board show`. **Save** stores every tile together; **Cancel**, or ten minutes without an answer, stores nothing.
+4. A board that already has tiles is never replaced. `/board create` refuses it, and if someone adds tiles while your preview is open, Save stores nothing and says so. Change an existing board with `/board edit` or `/tile set`.
+
+`/help topic:Board JSON format` explains the format inside Discord too, and `/board help` ends with the same pages.
+
+##### Board JSON format
+
+```json
+{
+  "version": 1,
+  "tiles": [
+    { "cell": "R1 C1", "item": "Glacor core", "label": "Frozen Core" },
+    { "cell": "R1 C2", "item": "Ancient scale", "count": 100 },
+    { "cell": "R2 C1", "set": "GWD1 Hilts", "count": 4, "mode": "distinct" },
+    { "cell": "R2 C2", "set": "Telos drops", "count": 2 }
+  ]
+}
+```
+
+The file is one object with a `tiles` list. `version` is optional; if given it must be `1`. Each tile is an object with these fields:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `cell` | yes | The cell, in any form `/tile set` accepts: `"R2 C3"`, `"r2c3"`, `"2,3"` or `"2 3"`. Rows and columns count from 1 at the top left and must fit the board size the bingo was created with. Each cell can appear once. Cells left out stay empty. |
+| `item` | one of `item` or `set` | The name of a stored item. Case and extra spaces are ignored, and an item also matches its Adventurer's Log spelling (for example `"Devourer's armguard"` finds Devourer's Guard). |
+| `set` | one of `item` or `set` | The name of an item set, matched the same way. Browse sets with `/itemset list` and `/itemset show`. |
+| `count` | no | How many drops are needed, 1 to 100000. Default 1. |
+| `mode` | no | Sets only. `"total"` (the default) counts every drop from the set. `"distinct"` counts each different item once, so `count` cannot be more than the set holds. A single item always counts the total. |
+| `label` | no | A short name shown for the tile, up to 100 characters. |
+
+Any other field is refused, so a misspelt key such as `"cuont"` is reported instead of silently ignored. Common problems and what they mean:
+
+| Message | Cause |
+| --- | --- |
+| *The JSON could not be read … at line 3 column 41* | A syntax slip near that spot, usually a missing or extra comma, quote or bracket. |
+| *unknown field `cuont`* | A key that is not one of the fields above. |
+| *no item is called "Glacor cor". Did you mean "Glacor core"?* | The name is not stored. The suggestion appears when a stored name is close. Use `set` if it names a set. |
+| *R1 C1 is already used by tile 1* | Two tiles name the same cell. |
+| *The board has 3 rows and 3 columns …* | The cell is off the board. |
+
+`/board export` writes any board in this format, so a quick way to start is to export a board, edit the file, and pass it to `/board create json_file:`.
 #### `/board show`
 
 Posts the board in the channel. It shows a grid, with each cell showing the tile's label or the name of its item or set, cut to fit, and a dot for an empty cell. Below it, one line per tile gives its cell (for example `R2 C3`), the label and what it asks for. A board with more than 12 columns, or a very large one, shows the lines without the grid. The footer says how many cells have a tile. If the board has no tiles, the reply is private and points to `/board create`.
@@ -453,6 +511,13 @@ Posts a team's board in the channel: the grid with a tick on every completed til
 | `bingo` | The bingo. |
 | `team` | Optional. The team to show. Leave it out to see your own team. If you are not on a team, the reply is private and asks you to pick one. |
 
+#### `/board export`
+
+Sends a bingo's board as a `.json` file in the [board JSON format](#board-json-format), leaving out default values. Use it to copy a board to another bingo (pass the file to `/board create json_file:`), or as a template to edit. Anyone can use it, and the reply is private. A bingo with no tiles has nothing to export.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
 ### `/tile set`
 
 Fills one cell of a board in a single command, for admins who know what they want. **Bingo admin** only, and the reply is private. Whatever the cell held before is replaced, and options you leave out take their defaults. Use `/tile edit` to change some values and keep the rest.

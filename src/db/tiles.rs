@@ -251,6 +251,71 @@ pub async fn place(pool: &PgPool, tile: &NewTile) -> Result<Placement> {
     })
 }
 
+/// The result of saving a whole board at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceAllOutcome {
+    Saved(u64),
+    BoardNotEmpty,
+}
+
+/// Saves a whole board in one transaction, only if the bingo has no tiles yet.
+///
+/// The bingo's row is locked first, so two imports of the same board cannot both save. Either every
+/// tile is stored or none is.
+///
+/// # Errors
+/// Returns an error if the bingo, an item or an item set does not exist, a table constraint
+/// rejects a tile, or a query fails.
+pub async fn place_all(pool: &PgPool, bingo_id: i64, tiles: &[NewTile]) -> Result<PlaceAllOutcome> {
+    let mut transaction = pool
+        .begin()
+        .await
+        .context("failed to start a transaction")?;
+    sqlx::query("SELECT 1 FROM pvm_bingo.bingos WHERE id = $1 FOR UPDATE")
+        .bind(bingo_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .with_context(|| format!("failed to lock bingo {bingo_id}"))?;
+    let has_tiles: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pvm_bingo.tiles WHERE bingo_id = $1)")
+            .bind(bingo_id)
+            .fetch_one(&mut *transaction)
+            .await
+            .with_context(|| format!("failed to check the board of bingo {bingo_id}"))?;
+    if has_tiles {
+        return Ok(PlaceAllOutcome::BoardNotEmpty);
+    }
+
+    for tile in tiles {
+        sqlx::query(
+            "INSERT INTO pvm_bingo.tiles
+                 (bingo_id, row, col, item_id, item_set_id, count_mode, required_count, label)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(bingo_id)
+        .bind(tile.row)
+        .bind(tile.column)
+        .bind(tile.item_id)
+        .bind(tile.item_set_id)
+        .bind(tile.count_mode.as_str())
+        .bind(tile.required_count)
+        .bind(&tile.label)
+        .execute(&mut *transaction)
+        .await
+        .with_context(|| {
+            format!(
+                "failed to save a tile at ({}, {}) in bingo {bingo_id}",
+                tile.row, tile.column
+            )
+        })?;
+    }
+    transaction
+        .commit()
+        .await
+        .context("failed to save the board")?;
+    Ok(PlaceAllOutcome::Saved(tiles.len() as u64))
+}
+
 /// Returns every tile of a bingo in board order, row by row.
 ///
 /// # Errors

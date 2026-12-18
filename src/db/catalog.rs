@@ -1,11 +1,13 @@
 use anyhow::{Context, Result};
 use sqlx::PgPool;
 
-/// An item as the board editor's drop picker lists it.
+/// An item as the board editor's drop picker lists it, with its Adventurer's Log spelling where
+/// that differs from its name.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct CatalogItem {
     pub id: i64,
     pub name: String,
+    pub api_name: Option<String>,
 }
 
 /// An item set with the ids of its items, ordered by item name ignoring case.
@@ -32,7 +34,7 @@ pub struct Catalog {
 /// Returns an error if either query fails.
 pub async fn load(pool: &PgPool) -> Result<Catalog> {
     let items = sqlx::query_as::<_, CatalogItem>(
-        "SELECT id, name FROM pvm_bingo.items ORDER BY LOWER(name), id",
+        "SELECT id, name, api_name FROM pvm_bingo.items ORDER BY LOWER(name), id",
     )
     .fetch_all(pool)
     .await

@@ -68,7 +68,7 @@ const GUIDE: [&str; 4] = [
      1. `/bingo create` sets the name, dates, board size, optional entry fees and team size.\n\
      2. `/team create` adds teams, and `/team assign` puts players on them once they have joined.\n\
      3. `/itemset build` or `/itemset subset` makes any item sets the board needs that the bot does not have yet.\n\
-     4. `/board create` builds the board cell by cell, or `/tile set` fills single cells.\n\
+     4. `/board create` builds the board cell by cell, or all at once from JSON (`/help topic:Board JSON format`), and `/tile set` fills single cells.\n\
      5. `/bingo ruleset add` switches on bonuses or the one-tile-per-drop rule. Rulesets lock when the bingo starts.\n\
      6. `/payment verify` marks entry fees as paid. `/bingo info` shows how the setup is going.\n\
      7. While it runs, `/bingo relink list` shows name change requests, and `/bingo remove` takes a player out.",
@@ -204,7 +204,11 @@ pub fn group_pages(group: &poise::Command<Data, Error>) -> Vec<String> {
             .map(entry_text),
     );
     sections.retain(|section| !section.is_empty());
-    paginate(&sections)
+    let mut pages = paginate(&sections);
+    if group.name == "board" {
+        pages.extend(board_json_pages());
+    }
+    pages
 }
 
 /// The pages of the top-level `/help`: the guide, then one line per command saying where to read
@@ -248,12 +252,72 @@ async fn show_pages(ctx: Context<'_>, title: String, pages: Vec<String>) -> Resu
     .await
 }
 
+/// The example board shown in the JSON format help. A test checks that it parses.
+const BOARD_JSON_EXAMPLE: &str = r#"{
+  "version": 1,
+  "tiles": [
+    { "cell": "R1 C1", "item": "Glacor core", "label": "Frozen Core" },
+    { "cell": "R1 C2", "item": "Ancient scale", "count": 100 },
+    { "cell": "R2 C1", "set": "GWD1 Hilts", "count": 4, "mode": "distinct" },
+    { "cell": "R2 C2", "set": "Telos drops", "count": 2 }
+  ]
+}"#;
+
+/// The pages explaining the board JSON format, shown by `/help topic:Board JSON format` and at
+/// the end of `/board help`.
+fn board_json_pages() -> Vec<String> {
+    vec![
+        format!(
+            "**Board JSON format**\n\
+             `/board create` can build a whole board in one go instead of opening the editor. Give the board as JSON in the `json` option, or attach it as a `.json` file with `json_file` when it is too long to paste (Discord allows 6,000 characters in an option; files can be up to 64 KB).\n\n\
+             The bot checks every tile, shows a private preview of the board, and saves it all only when you press **Save**. **Cancel**, or ten minutes without an answer, saves nothing. If anything is wrong, nothing is saved and the reply lists every problem with its tile. A board that already has tiles is never replaced: use `/board edit` or `/tile set` for those.\n\n\
+             `/board export` sends any board in this format, so the easiest start is often to export a board, edit it, and create from it.\n\n\
+             **Example**\n```json\n{BOARD_JSON_EXAMPLE}\n```"
+        ),
+        "**Fields**\n\
+         The file is an object with a `tiles` list and an optional `\"version\": 1`. Each tile is an object with:\n\
+         • `cell` (required): the cell, such as `\"R2 C3\"`, `\"2,3\"` or `\"2 3\"`. Rows and columns count from 1 at the top left and must fit the bingo's board size. Each cell can be used once, and cells you leave out stay empty.\n\
+         • `item` or `set` (exactly one): the name of a stored item, or of an item set. Case and extra spaces do not matter, and an item also matches its Adventurer's Log spelling. Browse names with `/itemset list` and `/itemset show`.\n\
+         • `count` (optional): how many drops are needed, 1 to 100000. Default 1.\n\
+         • `mode` (optional, sets only): `\"total\"` counts every drop from the set (the default); `\"distinct\"` counts each different item once, so `count` cannot be more than the set holds.\n\
+         • `label` (optional): a short name shown for the tile, up to 100 characters.\n\n\
+         **Common problems**\n\
+         • *The JSON could not be read … at line 3 column 41*: a syntax slip near that spot, often a missing or extra comma or quote.\n\
+         • *unknown field `cuont`*: a misspelt key. Only the fields above are allowed.\n\
+         • *no item is called \"…\". Did you mean \"…\"?*: the name is not stored; check the spelling or use `set` if it is a set.\n\
+         • *… is already used by tile N*: two tiles name the same cell.".to_string(),
+    ]
+}
+
+/// The topics `/help` can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
+pub enum HelpTopic {
+    #[name = "How to use the bot"]
+    Guide,
+    #[name = "Board JSON format"]
+    BoardJson,
+}
+
 /// Explains how to use the bot: running a bingo, taking part, scoring, and every command.
 ///
-/// Each main command also has its own detailed help, such as `/bingo help`. The reply is private.
+/// Each main command also has its own detailed help, such as `/bingo help`, and `topic` opens the
+/// board JSON format. The reply is private.
 #[poise::command(slash_command, guild_only)]
-pub async fn help(ctx: Context<'_>) -> Result<(), Error> {
-    show_guide(ctx).await
+pub async fn help(
+    ctx: Context<'_>,
+    #[description = "What to read about (default: how to use the bot)"] topic: Option<HelpTopic>,
+) -> Result<(), Error> {
+    match topic.unwrap_or(HelpTopic::Guide) {
+        HelpTopic::Guide => show_guide(ctx).await,
+        HelpTopic::BoardJson => {
+            show_pages(
+                ctx,
+                "Help · Board JSON format".to_string(),
+                board_json_pages(),
+            )
+            .await
+        }
+    }
 }
 
 /// Explains this command and each of its subcommands in detail, with every option.
@@ -347,6 +411,19 @@ mod tests {
             entry_text(&entry),
             "**/itemset build** · *admin*\nBuilds a set.\n• `item_1` to `item_3`: A drop\n• `more_items`: More drops"
         );
+    }
+
+    #[test]
+    fn the_board_json_help_example_parses_and_its_pages_fit_discord() {
+        let file = crate::commands::board::json::parse(BOARD_JSON_EXAMPLE).unwrap();
+
+        assert_eq!(file.tiles.len(), 4);
+        for page in board_json_pages() {
+            assert!(page.chars().count() <= 4096);
+        }
+        let all = crate::commands::all();
+        let board = all.iter().find(|command| command.name == "board").unwrap();
+        assert!(group_pages(board).last().unwrap().starts_with("**Fields**"));
     }
 
     #[test]

@@ -562,6 +562,7 @@ mod tests {
         CatalogItem {
             id,
             name: name.to_string(),
+            api_name: None,
         }
     }
 
