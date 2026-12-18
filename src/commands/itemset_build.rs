@@ -9,7 +9,7 @@ const MAX_NAME_CHARS: usize = 100;
 const MAX_REPLY_CHARS: usize = 1900;
 
 /// Trims a set name and checks it fits the database rules, with a message for the user if not.
-fn clean_set_name(input: &str) -> Result<String, String> {
+pub(crate) fn clean_set_name(input: &str) -> Result<String, String> {
     let name = input.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
         return Err(format!(
@@ -77,7 +77,7 @@ fn unknown_message(unknown: &[String]) -> String {
 }
 
 /// The reply after the set was created, listing what it holds.
-fn created_message(name: &str, chosen: &[Item]) -> String {
+pub(crate) fn created_message(name: &str, chosen: &[Item]) -> String {
     let lines: Vec<String> = chosen
         .iter()
         .map(|item| format!("• {}", item.name))

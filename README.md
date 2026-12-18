@@ -439,6 +439,17 @@ Item sets are shared by every server, so a name can only exist once. A set is a 
 
 Give at least one drop. Names match an item's name or its Adventurer's Log spelling, ignoring case, and an item named twice is stored once. Only items already stored in the bot's database can be used: if any name is not one, nothing is saved and the reply lists the names to fix. Otherwise the set is created at once and the reply lists what it holds.
 
+### `/itemset subset`
+
+Creates a new set from some of the items of an existing set, such as *Araxxi Hilts* from *Araxxi drops*. **Bingo admin** only, and the reply is private.
+
+| Option | Meaning |
+| --- | --- |
+| `name` | Name for the new set, 1 to 100 characters. Must not match an existing set, ignoring case. |
+| `from_set` | The set to pick from. Suggestions appear as you type. |
+
+The picker lists the source set's items as tick boxes, in one menu per 25 items, so even *Boss pets* fits on one screen. Tick the items to keep and press **Save set**. Nothing is saved until then, and the picker closes after 10 idle minutes. A source set with more than 100 items is too big for the picker; use `/itemset build` for those.
+
 Sets cannot be renamed, edited or deleted from Discord. To change a set, build a new one under a new name.
 
 ## Setup

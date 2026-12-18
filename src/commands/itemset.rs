@@ -2,7 +2,8 @@ use poise::serenity_prelude as serenity;
 use serenity::CreateEmbed;
 
 use crate::commands::common::{autocomplete_set_name, reply_private};
-use crate::commands::itemset_build::build;
+use crate::commands::itemset_build::{build, clean_set_name};
+use crate::commands::itemset_subset::{self, MAX_ITEMS};
 use crate::commands::pagination::{PageView, page_count, paged_reply};
 use crate::db::item_sets::{self, ItemSetSummary};
 use crate::db::items::Item;
@@ -15,7 +16,7 @@ const ITEMS_PER_PAGE: i64 = 15;
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("list", "show", "build"),
+    subcommands("list", "show", "build", "subset"),
     subcommand_required
 )]
 pub async fn itemset(_ctx: Context<'_>) -> Result<(), Error> {
@@ -110,6 +111,51 @@ pub async fn show(
         Ok(PageView { embed, total_pages })
     })
     .await
+}
+
+/// Creates a new set from some of the items of an existing set, such as the hilts of a boss.
+///
+/// Opens a private picker listing the source set's items as tick boxes. Tick the ones to keep and
+/// press Save set. Nothing is saved until then.
+#[poise::command(
+    slash_command,
+    guild_only,
+    check = "crate::commands::access::bingo_admin"
+)]
+pub async fn subset(
+    ctx: Context<'_>,
+    #[description = "Name for the new set, unique across all sets"] name: String,
+    #[description = "The existing set to pick items from"]
+    #[autocomplete = "autocomplete_set_name"]
+    from_set: String,
+) -> Result<(), Error> {
+    let pool = &ctx.data().db;
+    let name = match clean_set_name(&name) {
+        Ok(name) => name,
+        Err(message) => return reply_private(ctx, message).await,
+    };
+    if item_sets::find_by_name(pool, &name).await?.is_some() {
+        return reply_private(ctx, format!("An item set named **{name}** already exists.")).await;
+    }
+    let Some(source) = item_sets::find_by_name(pool, &from_set).await? else {
+        return reply_private(
+            ctx,
+            format!("There is no item set named **{}**.", from_set.trim()),
+        )
+        .await;
+    };
+    if source.item_count as usize > MAX_ITEMS {
+        return reply_private(
+            ctx,
+            format!(
+                "**{}** has {} items, more than the {MAX_ITEMS} the picker can show. Use `/itemset build` instead.",
+                source.name, source.item_count
+            ),
+        )
+        .await;
+    }
+    let items = item_sets::items_in(pool, source.id, source.item_count, 0).await?;
+    itemset_subset::run(ctx, name, source.name, items).await
 }
 
 #[cfg(test)]

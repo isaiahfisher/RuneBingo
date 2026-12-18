@@ -8,6 +8,7 @@ pub mod errors;
 pub mod events;
 mod itemset;
 mod itemset_build;
+mod itemset_subset;
 mod money;
 mod pagination;
 mod payment;
