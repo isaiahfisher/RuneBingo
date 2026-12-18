@@ -1,14 +1,19 @@
 pub(crate) mod create;
+pub(crate) mod drops;
 pub(crate) mod info;
+pub(crate) mod leaderboard;
 pub(crate) mod list;
 pub(crate) mod new_bingo;
 pub(crate) mod summary;
 
 use crate::commands::bingo::create::create;
+use crate::commands::bingo::drops::drops;
 use crate::commands::bingo::info::info;
+use crate::commands::bingo::leaderboard::leaderboard;
 use crate::commands::bingo::list::list;
 use crate::commands::relink::relink;
 use crate::commands::remove::{remove, restore};
+use crate::commands::ruleset::ruleset;
 use crate::commands::signup::{join, link};
 use crate::state::{Context, Error};
 
@@ -17,7 +22,17 @@ use crate::state::{Context, Error};
     slash_command,
     guild_only,
     subcommands(
-        "create", "list", "info", "join", "link", "remove", "restore", "relink"
+        "create",
+        "list",
+        "info",
+        "join",
+        "link",
+        "remove",
+        "restore",
+        "relink",
+        "leaderboard",
+        "drops",
+        "ruleset"
     ),
     subcommand_required
 )]

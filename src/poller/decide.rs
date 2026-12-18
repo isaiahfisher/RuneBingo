@@ -92,6 +92,7 @@ mod tests {
     fn target(participant_id: i64, starts: &str, ends: &str) -> PollTarget {
         PollTarget {
             participant_id,
+            bingo_id: 1,
             runescape_name: "Example".to_string(),
             window: CountingWindow {
                 starts_at: at(starts),

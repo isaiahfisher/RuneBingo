@@ -1,5 +1,6 @@
 pub mod bingos;
 pub mod catalog;
+pub mod claims;
 pub mod count_mode;
 pub mod donations;
 pub mod drops;
@@ -7,6 +8,8 @@ pub mod item_sets;
 pub mod items;
 pub mod participants;
 pub mod relinks;
+pub mod rulesets;
+pub mod scoring;
 pub mod status;
 pub mod teams;
 pub mod tiles;

@@ -79,7 +79,7 @@ Shows the details of one bingo on this server. Anyone can use it, and the reply 
 | --- | --- |
 | `name` | The bingo to show. Suggestions from this server's bingos appear as you type. Ignores case. |
 
-The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams with the team size if one is set, and how many tiles are placed out of the board's total cells. If the bingo has an entry fee, it also shows both fees, how many players have paid, and how much gold has been collected out of the total expected. Removed players are left out of the player count and the expected total, but if they are still marked as paid they count in the paid players and the collected total until an admin clears the mark with `/payment unverify`. This means the paid count can exceed the player count. If the bingo has donations, a separate line shows the donations total and the total of fees plus donations.
+The reply shows the status, the start and end times, the board size and number of cells, how many players have signed up and how many of them have a RuneScape name linked, the number of teams with the team size if one is set, how many tiles are placed out of the board's total cells, and the scoring rulesets switched on (see `/bingo ruleset`). If the bingo has an entry fee, it also shows both fees, how many players have paid, and how much gold has been collected out of the total expected. Removed players are left out of the player count and the expected total, but if they are still marked as paid they count in the paid players and the collected total until an admin clears the mark with `/payment unverify`. This means the paid count can exceed the player count. If the bingo has donations, a separate line shows the donations total and the total of fees plus donations.
 
 ### `/bingo join`
 
@@ -192,6 +192,74 @@ What restoring does:
 - Drops recorded before the removal are kept, unless they were deleted when the player was removed. Their payment record is untouched.
 - Their RuneScape name stays linked. If someone else linked it while they were removed, it is unlinked from the restored player and the reply tells you they must run `/bingo link` again.
 - A player can be removed and restored any number of times. Restoring someone who is not removed changes nothing.
+
+### `/bingo leaderboard`
+
+Posts the teams of a bingo in rank order in the channel. Each line gives the rank, team, points, tiles done out of the board's tiles, and when the team reached its score. Teams with the same points are ordered by who reached that score first, and teams still level share a rank, marked with `=`. See [Scoring](#scoring).
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+
+### `/bingo drops`
+
+Lists the drops recorded in a bingo, newest first, ten to a page. Each line gives when the drop happened, the item, the player, and which cells it counted for. It can also say **no tile** (it fits none), **not on a team** (the player has no team, so it scores for nobody) or **banked** (it fits more than one tile and is waiting for `/drop claim`). The reply is private.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `player` | Optional. The Discord user whose drops to show. |
+| `team` | Optional. The team whose drops to show. Give a `player` or a `team`, not both. With neither, you see your own drops. |
+
+### `/bingo ruleset`
+
+Rulesets change how a bingo is scored. Any number can be switched on together, at most one of each kind. They can only change **before the bingo starts**; once it starts they are locked. `/bingo ruleset list` is open to everyone and `add` and `remove` are **Bingo admin** only. Every reply is private. `/bingo info` lists a bingo's rulesets too.
+
+| Ruleset | What it does |
+| --- | --- |
+| **Row bonus** | Bonus points for each row whose tiles are all done. Empty cells do not count against a row, but a row needs at least one tile. |
+| **Column bonus** | The same for each column. |
+| **Blackout bonus** | Bonus points for finishing every tile on the board. |
+| **Drop counted only once** | A drop that fits more than one tile counts for only one of them. See [`/drop claim`](#drop-claim). |
+
+#### `/bingo ruleset add`
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. It must not have started. |
+| `ruleset` | The ruleset to switch on. |
+| `points` | Optional, bonuses only. The bonus points, 1 to 100000. Default 1. Giving points to **Drop counted only once** is refused. |
+
+Adding a ruleset that is already on replaces its points.
+
+#### `/bingo ruleset remove`
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. It must not have started. |
+| `ruleset` | The ruleset to switch off. |
+
+#### `/bingo ruleset list`
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+
+### `/drop claim`
+
+Only for bingos with the **Drop counted only once** ruleset. A drop that fits more than one tile on the board (for example an Armadyl hilt on both a `GWD1 Hilts` tile and an `Armadyl drops` tile) is **banked**: it counts for nothing until it is claimed for one of those tiles. A claim can never be changed. The reply is private.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `drop` | The banked drop. Suggestions list your banked drops, oldest first. |
+| `tile` | The tile it should count for. Suggestions list the tiles that drop fits. |
+| `player` | Optional, **Bingo admin** only. Claim one of this player's drops for them, for example when they are not in Discord. |
+
+The bot also claims drops by itself:
+
+- After every poll that records drops, a banked drop that can still move its team forward on **only one** of its tiles is claimed for that tile. A tile that is already done, or a different-items tile that already has that item, does not count as moving forward.
+- When the bingo ends, once every player has had their final poll (or 20 minutes after the end, whichever comes first), every drop still banked is claimed: first for a tile it would finish, otherwise for the unfinished tile closest to done. Claiming by hand closes at that point.
 
 ### `/payment`
 
@@ -336,7 +404,7 @@ Shows a bingo's teams alphabetically, five to a page, with each team's members. 
 
 ### `/board`
 
-The board of a bingo: a grid of tiles, each asking the team to collect a number of drops of one item, or from an item set. `/board show` is open to everyone, and `/board create` and `/board edit` are **Bingo admin** only. Tiles are made from the items and item sets the bot already stores, so build sets with `/itemset build` first. Changing a board never affects drops already recorded, and it works on a bingo that has ended too.
+The board of a bingo: a grid of tiles, each asking the team to collect a number of drops of one item, or from an item set. Every completed tile is worth 1 point; see [Scoring](#scoring). `/board show` and `/board status` are open to everyone, and `/board create` and `/board edit` are **Bingo admin** only. Tiles are made from the items and item sets the bot already stores, so build sets with `/itemset build` first. Changing a board never affects drops already recorded, and it works on a bingo that has ended too.
 
 #### `/board create` and `/board edit`
 
@@ -354,7 +422,7 @@ The message shows a grid of the board with a `>` marking the cell you are on, th
    - Picking an item set opens a third menu with **Any drop from** the set, which makes the tile count the whole set, followed by each of its items.
    - **Search** opens a form, and the results (items and sets whose names contain your text) appear as their own group in the first menu. Search with a blank box to stop searching.
    - A list longer than Discord's 25-option limit is split into pages, with **Previous page** and **Next page** entries inside the menu.
-2. **Amount, points, label** opens a form with how many drops are needed, the points and an optional label. A new cell starts with the amount and points of the last tile you saved, so a board of similar tiles goes quickly.
+2. **Amount and label** opens a form with how many drops are needed and an optional label. A new cell starts with the amount of the last tile you saved, so a board of similar tiles goes quickly.
 3. For an item set, **Counting** switches between total drops and different items. A different-items count cannot ask for more than the set holds.
 4. **Save and next** stores the tile at once and moves to the next cell. On the last cell the button is **Save**.
 
@@ -364,11 +432,20 @@ Every tile is written to the database when you save it, so nothing is lost if yo
 
 #### `/board show`
 
-Posts the board in the channel. It shows a grid, with each cell showing the tile's label or the name of its item or set, cut to fit, and a dot for an empty cell. Below it, one line per tile gives its cell (for example `R2 C3`), the label, what it asks for and its points. A board with more than 12 columns, or a very large one, shows the lines without the grid. The footer says how many cells have a tile. If the board has no tiles, the reply is private and points to `/board create`.
+Posts the board in the channel. It shows a grid, with each cell showing the tile's label or the name of its item or set, cut to fit, and a dot for an empty cell. Below it, one line per tile gives its cell (for example `R2 C3`), the label and what it asks for. A board with more than 12 columns, or a very large one, shows the lines without the grid. The footer says how many cells have a tile. If the board has no tiles, the reply is private and points to `/board create`.
 
 | Option | Meaning |
 | --- | --- |
 | `bingo` | The bingo. |
+
+#### `/board status`
+
+Posts a team's board in the channel: the grid with a tick on every completed tile and the progress on the rest (for example `1/4 GWD1 Hilts`), the team's points, tiles done and rank, any bonuses it has earned, and how many of its drops are banked waiting for `/drop claim`. Below that, one line per tile gives its cell, done or not, the count so far against the count needed, and who contributed. A count can run past what is needed, such as `2/1` when two teammates got the same item; the tile still scores once.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `team` | Optional. The team to show. Leave it out to see your own team. If you are not on a team, the reply is private and asks you to pick one. |
 
 ### `/tile set`
 
@@ -380,7 +457,6 @@ Fills one cell of a board in a single command, for admins who know what they wan
 | `cell` | The cell, such as `R2 C3`. Once a bingo is chosen, suggestions list every cell with what it holds, empty cells first, and typing filters them (`r2c` finds row 2). `2,3` and `2 3` work too. |
 | `drop` | The item or item set to collect. Suggestions search every item and set as you type, and sets show their size. |
 | `required_count` | How many drops are needed, 1 to 100000. Default 1. |
-| `points` | Points the tile is worth, 0 to 100000. Default 1. |
 | `mode` | For item sets only: **Total drops** (the default) or **Different items**. |
 | `label` | A short name for the tile, up to 100 characters. Default none. |
 
@@ -390,7 +466,7 @@ If the options match what the tile already has, nothing is changed and the reply
 
 Changes one tile of a board, or places a tile in an empty cell. **Bingo admin** only, and the reply is private. Row and column count from 1, starting at the top left, and are checked against the board size the bingo was created with.
 
-Only the options you give change. Everything else stays as it was. In an empty cell, give an `item` or an `item_set`, and the count and points start at 1 unless you give them.
+Only the options you give change. Everything else stays as it was. In an empty cell, give an `item` or an `item_set`, and the count starts at 1 unless you give it.
 
 | Option | Meaning |
 | --- | --- |
@@ -401,7 +477,6 @@ Only the options you give change. Everything else stays as it was. In an empty c
 | `item_set` | An item set to collect from instead. Give either `item` or `item_set`, not both. |
 | `required_count` | How many drops are needed, 1 to 100000. |
 | `mode` | For item sets only. **Total drops** counts every matching drop. **Different items** counts each item of the set once, so it cannot ask for more than the set holds. A set tile keeps its mode when you edit something else. A single item is always counted in total. |
-| `points` | Points the tile is worth, 0 to 100000. |
 | `label` | A short name for the tile, up to 100 characters. Give a blank label to remove it. |
 
 If the options match what the tile already has, nothing is changed and the reply says so.
@@ -482,6 +557,15 @@ Slash commands can be registered in two ways:
 - **Without it**, the commands are registered globally, on every server the bot is in. Discord can take up to an hour to show global commands.
 
 Leave `DEV_GUILD_ID` blank in production.
+
+### Scoring
+
+- Every completed tile is worth **1 point**. A tile is done when the team has the number of drops it asks for, or the number of different items for a different-items tile. Drops from every player on the team add up.
+- Drops count for the team the player is on **now**, so a player moved to another team takes their drops with them. A player on no team scores for nobody. Drops recorded before a player was removed still count.
+- Without the **Drop counted only once** ruleset, a drop counts for every tile it fits.
+- Rulesets can add bonus points for rows, columns and a blackout; see [`/bingo ruleset`](#bingo-ruleset).
+- Teams are ranked by points, then by who reached their score first: the time of the drop that earned their latest point.
+- Scores are worked out from the recorded drops each time a command runs, so a changed tile or a removed player shows up straight away.
 
 ### Drop polling
 

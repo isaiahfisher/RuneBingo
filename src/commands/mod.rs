@@ -1,6 +1,7 @@
 pub mod access;
 mod bingo;
 mod board;
+mod claim;
 mod common;
 mod create_wizard;
 mod donation;
@@ -15,6 +16,7 @@ mod payment;
 mod ping;
 mod relink;
 mod remove;
+mod ruleset;
 mod signup;
 mod team;
 mod tile;
@@ -29,6 +31,7 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         ping::ping(),
         bingo::bingo(),
         board::board(),
+        claim::drop_command(),
         itemset::itemset(),
         payment::payment(),
         team::team(),

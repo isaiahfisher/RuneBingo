@@ -4,7 +4,6 @@ use crate::db::count_mode::CountMode;
 use crate::db::tiles::{NewTile, Target, Tile};
 
 const DEFAULT_COUNT: i32 = 1;
-const DEFAULT_POINTS: i32 = 1;
 
 /// The values being worked on for the cell under the cursor, not yet stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,7 +11,6 @@ pub struct Pending {
     pub target: Option<Target>,
     pub mode: CountMode,
     pub required_count: i32,
-    pub points: i32,
     pub label: Option<String>,
 }
 
@@ -26,7 +24,7 @@ pub struct Editor {
     slots: Vec<Option<Tile>>,
     cursor: usize,
     pub pending: Pending,
-    carry: (i32, i32),
+    carry: i32,
     pub notice: Option<String>,
 }
 
@@ -55,8 +53,8 @@ impl Editor {
             bingo,
             slots,
             cursor,
-            pending: blank((DEFAULT_COUNT, DEFAULT_POINTS)),
-            carry: (DEFAULT_COUNT, DEFAULT_POINTS),
+            pending: blank(DEFAULT_COUNT),
+            carry: DEFAULT_COUNT,
             notice: None,
         };
         editor.reset_pending();
@@ -111,7 +109,6 @@ impl Editor {
                     target: Some(tile.target.clone()),
                     mode: tile.count_mode,
                     required_count: tile.required_count,
-                    points: tile.points,
                     label: tile.label.clone(),
                 };
                 self.pending != stored
@@ -168,10 +165,9 @@ impl Editor {
         }
     }
 
-    /// Sets the amount, points and label typed into the form.
-    pub fn apply_form(&mut self, required_count: i32, points: i32, label: Option<String>) {
+    /// Sets the amount and label typed into the form.
+    pub fn apply_form(&mut self, required_count: i32, label: Option<String>) {
         self.pending.required_count = required_count;
-        self.pending.points = points;
         self.pending.label = label;
     }
 
@@ -191,15 +187,14 @@ impl Editor {
             target,
             self.pending.mode,
             self.pending.required_count,
-            self.pending.points,
             self.pending.label.clone(),
         )
     }
 
-    /// Records that the tile under the cursor was stored. Its amount and points become the
-    /// starting values for the next empty cell.
+    /// Records that the tile under the cursor was stored. Its amount becomes the starting value for
+    /// the next empty cell.
     pub fn saved(&mut self, tile: Tile) {
-        self.carry = (tile.required_count, tile.points);
+        self.carry = tile.required_count;
         if let Some(slot) = self.slots.get_mut(self.cursor) {
             *slot = Some(tile);
         }
@@ -246,7 +241,6 @@ impl Editor {
                 target: Some(tile.target.clone()),
                 mode: tile.count_mode,
                 required_count: tile.required_count,
-                points: tile.points,
                 label: tile.label.clone(),
             },
             None => blank(self.carry),
@@ -254,12 +248,11 @@ impl Editor {
     }
 }
 
-fn blank((required_count, points): (i32, i32)) -> Pending {
+fn blank(required_count: i32) -> Pending {
     Pending {
         target: None,
         mode: CountMode::Total,
         required_count,
-        points,
         label: None,
     }
 }
@@ -292,7 +285,6 @@ mod tests {
             target,
             count_mode: CountMode::Total,
             required_count: 3,
-            points: 4,
             label: None,
         }
     }
@@ -314,7 +306,6 @@ mod tests {
         assert_eq!(editor.cursor_cell(), (0, 0));
         assert_eq!(editor.position(), 1);
         assert_eq!(editor.pending.required_count, 1);
-        assert_eq!(editor.pending.points, 1);
         assert!(editor.pending.target.is_none());
         assert!(!editor.is_dirty());
     }
@@ -357,7 +348,7 @@ mod tests {
         assert!(editor.is_dirty());
 
         let mut stored = editor_with_tile();
-        stored.apply_form(9, 4, None);
+        stored.apply_form(9, None);
         assert!(stored.is_dirty());
     }
 
@@ -405,14 +396,14 @@ mod tests {
 
         editor.pick(set(2, "Hilts", 4));
         editor.toggle_mode();
-        editor.apply_form(5, 1, None);
+        editor.apply_form(5, None);
         assert!(editor.build().unwrap_err().contains("only 4 different"));
 
-        editor.apply_form(4, 2, Some("Hunt".to_string()));
+        editor.apply_form(4, Some("Hunt".to_string()));
         let built = editor.build().unwrap();
         assert_eq!(built.count_mode, CountMode::Distinct);
         assert_eq!((built.row, built.column), (0, 0));
-        assert_eq!((built.required_count, built.points), (4, 2));
+        assert_eq!(built.required_count, 4);
         assert_eq!(built.label.as_deref(), Some("Hunt"));
     }
 
@@ -435,14 +426,13 @@ mod tests {
     fn saving_records_the_tile_and_carries_its_numbers_to_the_next_cell() {
         let mut editor = editor(vec![], false);
         editor.pick(item(1, "a"));
-        editor.apply_form(7, 2, None);
+        editor.apply_form(7, None);
 
         editor.saved(tile(0, 0, item(1, "a")));
         editor.next();
 
         assert_eq!(editor.filled(), 1);
         assert_eq!(editor.pending.required_count, 3);
-        assert_eq!(editor.pending.points, 4);
         assert!(editor.pending.target.is_none());
     }
 

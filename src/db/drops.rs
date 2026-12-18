@@ -5,10 +5,11 @@ use sqlx::PgPool;
 use crate::db::bingos::CountingWindow;
 
 /// A sign-up the poller should fetch drops for: the RuneScape name to poll, the window in which
-/// that sign-up's drops count, and when its bingo ends.
+/// that sign-up's drops count, and its bingo and when that ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PollTarget {
     pub participant_id: i64,
+    pub bingo_id: i64,
     pub runescape_name: String,
     pub window: CountingWindow,
     pub bingo_ends_at: DateTime<Utc>,
@@ -25,6 +26,7 @@ pub struct NewDrop {
 #[derive(sqlx::FromRow)]
 struct TargetRow {
     participant_id: i64,
+    bingo_id: i64,
     runescape_name: String,
     bingo_starts_at: DateTime<Utc>,
     bingo_ends_at: DateTime<Utc>,
@@ -58,7 +60,7 @@ pub async fn poll_targets(
     after_end: Duration,
 ) -> Result<Vec<PollTarget>> {
     let rows = sqlx::query_as::<_, TargetRow>(
-        "SELECT p.id AS participant_id, p.runescape_name,
+        "SELECT p.id AS participant_id, p.bingo_id, p.runescape_name,
                 b.starts_at AS bingo_starts_at, b.ends_at AS bingo_ends_at,
                 p.created_at AS signed_up_at, p.rejoined_at
          FROM pvm_bingo.bingo_participants p
@@ -78,6 +80,7 @@ pub async fn poll_targets(
         .into_iter()
         .map(|row| PollTarget {
             participant_id: row.participant_id,
+            bingo_id: row.bingo_id,
             runescape_name: row.runescape_name,
             window: CountingWindow::for_participant(
                 row.bingo_starts_at,

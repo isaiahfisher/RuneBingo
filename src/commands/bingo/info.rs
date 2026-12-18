@@ -5,11 +5,19 @@ use serenity::CreateEmbed;
 use crate::commands::bingo::summary::{fee_summary, status_label};
 use crate::commands::common::{autocomplete_bingo_name, find_bingo_or_reply};
 use crate::commands::money::format_gp;
+use crate::commands::ruleset::ruleset_lines;
 use crate::db::bingos::{self, Bingo, BingoStats};
+use crate::db::rulesets;
+use crate::scoring::rulesets::Ruleset;
 use crate::state::{Context, Error};
 
 /// The embed `/bingo info` shows for one bingo.
-fn info_embed(bingo: &Bingo, stats: &BingoStats, now: DateTime<Utc>) -> CreateEmbed {
+fn info_embed(
+    bingo: &Bingo,
+    stats: &BingoStats,
+    rulesets: &[Ruleset],
+    now: DateTime<Utc>,
+) -> CreateEmbed {
     let cells = i64::from(bingo.board_rows) * i64::from(bingo.board_columns);
     let players = if stats.participants == 1 {
         "player"
@@ -42,7 +50,8 @@ fn info_embed(bingo: &Bingo, stats: &BingoStats, now: DateTime<Utc>) -> CreateEm
             false,
         )
         .field("Teams", teams_summary(bingo, stats), true)
-        .field("Tiles", format!("{} of {cells} filled", stats.tiles), true);
+        .field("Tiles", format!("{} of {cells} filled", stats.tiles), true)
+        .field("Rulesets", ruleset_lines(rulesets), false);
 
     let fees = fee_summary(bingo.member_fee, bingo.guest_fee);
     if let Some(fees) = &fees {
@@ -104,9 +113,10 @@ pub async fn info(
     };
 
     let stats = bingos::stats(&ctx.data().db, bingo.id).await?;
+    let active = rulesets::list(&ctx.data().db, bingo.id).await?;
     ctx.send(
         poise::CreateReply::default()
-            .embed(info_embed(&bingo, &stats, Utc::now()))
+            .embed(info_embed(&bingo, &stats, &active, Utc::now()))
             .ephemeral(true),
     )
     .await?;

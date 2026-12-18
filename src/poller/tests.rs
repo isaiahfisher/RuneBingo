@@ -5,11 +5,14 @@ use super::*;
 use crate::db::bingos::CountingWindow;
 use crate::runescape::events::ITEM_DROP_TYPE;
 
-/// An in-memory store: fixed sign-ups and items, and a set of stored drops.
+/// An in-memory store: fixed sign-ups and items, a set of stored drops, a log of every request
+/// to settle claims, and the bingos the startup sweep should finalize.
 struct FakeStore {
     targets: Vec<PollTarget>,
     items: HashMap<String, i64>,
     stored: Mutex<HashSet<NewDrop>>,
+    settled: Mutex<Vec<(i64, bool)>>,
+    to_finalize: Vec<i64>,
 }
 
 impl PollStore for FakeStore {
@@ -30,6 +33,15 @@ impl PollStore for FakeStore {
     async fn insert_drops(&self, drops: &[NewDrop]) -> Result<u64> {
         let mut stored = self.stored.lock().unwrap();
         Ok(drops.iter().filter(|drop| stored.insert(**drop)).count() as u64)
+    }
+
+    async fn settle_claims(&self, bingo_id: i64, finalize: bool) -> Result<u64> {
+        self.settled.lock().unwrap().push((bingo_id, finalize));
+        Ok(0)
+    }
+
+    async fn bingos_to_finalize(&self, _now: DateTime<Utc>) -> Result<Vec<i64>> {
+        Ok(self.to_finalize.clone())
     }
 }
 
@@ -79,6 +91,7 @@ fn t0() -> DateTime<Utc> {
 fn target(participant_id: i64, name: &str, ends: &str) -> PollTarget {
     PollTarget {
         participant_id,
+        bingo_id: if ends == BINGO_ENDS { 1 } else { 2 },
         runescape_name: name.to_string(),
         window: CountingWindow {
             starts_at: at(BINGO_STARTS),
@@ -106,6 +119,8 @@ fn poller(targets: Vec<PollTarget>, source: FakeSource) -> Poller<FakeStore, Fak
         targets,
         items: HashMap::from([("glacor core".to_string(), 7)]),
         stored: Mutex::new(HashSet::new()),
+        settled: Mutex::new(Vec::new()),
+        to_finalize: Vec::new(),
     };
     Poller::new(store, source, PollerSettings::default())
 }
@@ -343,4 +358,78 @@ async fn a_drop_from_before_the_window_is_ignored() {
 
     assert_eq!(report.stored, 0);
     assert!(poller.states["example"].reported_unmatched.is_empty());
+}
+
+fn settled(poller: &Poller<FakeStore, FakeSource>) -> Vec<(i64, bool)> {
+    poller.store.settled.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn storing_drops_settles_claims_for_that_bingo_only() {
+    let source = FakeSource::default()
+        .reply(
+            "Example",
+            events(vec![found("Glacor core", "2026-12-05T11:50:00Z")]),
+        )
+        .reply("Other", events(Vec::new()));
+    let targets = vec![
+        target(1, "Example", BINGO_ENDS),
+        target(2, "Other", "2026-12-20T00:00:00Z"),
+    ];
+    let mut poller = poller(targets, source);
+
+    poller.tick(t0()).await.unwrap();
+
+    assert_eq!(settled(&poller), [(1, false)]);
+}
+
+#[tokio::test]
+async fn a_bingo_is_finalized_once_after_every_player_has_the_final_poll() {
+    let ends = at(BINGO_ENDS);
+    let targets = vec![
+        target(1, "Alpha", BINGO_ENDS),
+        target(2, "Bravo", BINGO_ENDS),
+    ];
+    let mut poller = poller(targets, FakeSource::default());
+
+    poller.tick(ends - Duration::minutes(1)).await.unwrap();
+    assert!(settled(&poller).is_empty());
+
+    poller.tick(ends + Duration::minutes(9)).await.unwrap();
+    assert_eq!(settled(&poller), [(1, true)]);
+
+    poller.tick(ends + Duration::minutes(25)).await.unwrap();
+    assert_eq!(settled(&poller), [(1, true)]);
+}
+
+#[tokio::test]
+async fn a_bingo_is_finalized_by_the_deadline_even_if_a_player_keeps_failing() {
+    let ends = at(BINGO_ENDS);
+    let mut source = FakeSource::default();
+    for _ in 0..20 {
+        source = source.reply(
+            "Broken",
+            Err(FetchError::Failed(anyhow::anyhow!("timed out"))),
+        );
+    }
+    let mut poller = poller(vec![target(1, "Broken", BINGO_ENDS)], source);
+
+    poller.tick(ends + Duration::minutes(1)).await.unwrap();
+    poller.tick(ends + Duration::minutes(19)).await.unwrap();
+    assert!(settled(&poller).is_empty());
+
+    poller.tick(ends + Duration::minutes(20)).await.unwrap();
+    assert_eq!(settled(&poller), [(1, true)]);
+}
+
+#[tokio::test]
+async fn the_first_tick_finalizes_bingos_missed_while_the_bot_was_down() {
+    let mut poller = poller(Vec::new(), FakeSource::default());
+    poller.store.to_finalize = vec![4, 9];
+
+    let report = poller.tick(t0()).await.unwrap();
+    poller.tick(t0() + Duration::seconds(1)).await.unwrap();
+
+    assert_eq!(report.polled.len(), 0);
+    assert_eq!(settled(&poller), [(4, true), (9, true)]);
 }

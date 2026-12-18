@@ -14,7 +14,7 @@ macro_rules! tile_select {
                 t.item_set_id, s.name AS set_name,
                 (SELECT COUNT(*) FROM pvm_bingo.item_set_items si
                  WHERE si.item_set_id = t.item_set_id) AS set_size,
-                t.count_mode, t.required_count, t.points, t.label
+                t.count_mode, t.required_count, t.label
          FROM pvm_bingo.tiles t
          LEFT JOIN pvm_bingo.items i ON i.id = t.item_id
          LEFT JOIN pvm_bingo.item_sets s ON s.id = t.item_set_id"
@@ -63,7 +63,6 @@ pub struct NewTile {
     pub item_set_id: Option<i64>,
     pub count_mode: CountMode,
     pub required_count: i32,
-    pub points: i32,
     pub label: Option<String>,
 }
 
@@ -76,7 +75,6 @@ pub struct Tile {
     pub target: Target,
     pub count_mode: CountMode,
     pub required_count: i32,
-    pub points: i32,
     pub label: Option<String>,
 }
 
@@ -90,7 +88,6 @@ impl NewTile {
             && self.item_set_id == item_set_id
             && self.count_mode == tile.count_mode
             && self.required_count == tile.required_count
-            && self.points == tile.points
             && self.label == tile.label
     }
 }
@@ -121,7 +118,6 @@ struct TileRow {
     set_size: Option<i64>,
     count_mode: String,
     required_count: i32,
-    points: i32,
     label: Option<String>,
 }
 
@@ -150,7 +146,6 @@ impl TileRow {
             target,
             count_mode,
             required_count: self.required_count,
-            points: self.points,
             label: self.label,
         })
     }
@@ -210,14 +205,13 @@ pub async fn find(pool: &PgPool, bingo_id: i64, row: i32, column: i32) -> Result
 pub async fn place(pool: &PgPool, tile: &NewTile) -> Result<Placement> {
     let inserted: bool = sqlx::query_scalar(
         "INSERT INTO pvm_bingo.tiles
-             (bingo_id, row, col, item_id, item_set_id, count_mode, required_count, points, label)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             (bingo_id, row, col, item_id, item_set_id, count_mode, required_count, label)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (bingo_id, row, col) DO UPDATE SET
              item_id = EXCLUDED.item_id,
              item_set_id = EXCLUDED.item_set_id,
              count_mode = EXCLUDED.count_mode,
              required_count = EXCLUDED.required_count,
-             points = EXCLUDED.points,
              label = EXCLUDED.label
          RETURNING (xmax = 0)",
     )
@@ -228,7 +222,6 @@ pub async fn place(pool: &PgPool, tile: &NewTile) -> Result<Placement> {
     .bind(tile.item_set_id)
     .bind(tile.count_mode.as_str())
     .bind(tile.required_count)
-    .bind(tile.points)
     .bind(&tile.label)
     .fetch_one(pool)
     .await
@@ -369,7 +362,6 @@ mod tests {
             item_set_id: None,
             count_mode: CountMode::Total,
             required_count: 1,
-            points: 1,
             label: None,
         }
     }
@@ -554,12 +546,11 @@ mod tests {
             },
             count_mode: CountMode::Total,
             required_count: 1,
-            points: 1,
             label: None,
         };
 
         assert!(new.matches(&stored));
-        stored.points = 2;
+        stored.required_count = 2;
         assert!(!new.matches(&stored));
     }
 }

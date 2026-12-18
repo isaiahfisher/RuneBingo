@@ -104,12 +104,8 @@ fn screen(editor: &Editor, picker: &Picker) -> (CreateEmbed, Vec<CreateActionRow
         editor.cells(),
         requirement_text(editor),
     ));
-    description.push_str(&format!(
-        "Worth {}",
-        plural(i64::from(editor.pending.points), "point")
-    ));
     if let Some(label) = &editor.pending.label {
-        description.push_str(&format!(" · labelled **{label}**"));
+        description.push_str(&format!("Labelled **{label}**"));
     }
     if let Some(empty) = picker.empty_message() {
         description.push_str(&format!("\n{empty}"));
@@ -136,7 +132,7 @@ fn screen(editor: &Editor, picker: &Picker) -> (CreateEmbed, Vec<CreateActionRow
     let mut settings = vec![
         CreateButton::new(SEARCH).label("Search"),
         CreateButton::new(FORM)
-            .label("Amount, points, label")
+            .label("Amount and label")
             .style(serenity::ButtonStyle::Primary),
     ];
     if editor.pending.target.as_ref().is_some_and(Target::is_set) {
@@ -198,14 +194,13 @@ fn form_for(custom_id: &str, editor: &Editor, picker: &Picker) -> Option<CreateM
             )]),
         ),
         FORM => Some(
-            CreateModal::new(AMOUNT_FORM, "Amount, points and label").components(vec![
+            CreateModal::new(AMOUNT_FORM, "Amount and label").components(vec![
                 text_input(
                     "Drops needed",
                     "count",
                     &pending.required_count.to_string(),
                     true,
                 ),
-                text_input("Points", "points", &pending.points.to_string(), true),
                 text_input(
                     "Label (optional)",
                     "label",
@@ -243,8 +238,8 @@ fn apply_form(form: &ModalInteraction, editor: &mut Editor, picker: &mut Picker)
     let value = |index: usize| values.get(index).map(String::as_str).unwrap_or("");
     match form.data.custom_id.as_str() {
         SEARCH_FORM => picker.search(value(0)),
-        AMOUNT_FORM => match parse_tile_form(value(0), value(1), value(2)) {
-            Ok((count, points, label)) => editor.apply_form(count, points, label),
+        AMOUNT_FORM => match parse_tile_form(value(0), value(1)) {
+            Ok((count, label)) => editor.apply_form(count, label),
             Err(message) => editor.notice = Some(message),
         },
         JUMP_FORM => {
@@ -303,7 +298,7 @@ async fn store(pool: &sqlx::PgPool, custom_id: &str, editor: &mut Editor) -> any
 /// Runs the board editor until the admin presses Done or leaves it idle for fifteen minutes.
 ///
 /// The editor works through the board one cell at a time. The admin picks the cell's drop with
-/// the [`Picker`] menus or a typed search, sets the amount, points and label in a form, and saves.
+/// the [`Picker`] menus or a typed search, sets the amount and label in a form, and saves.
 /// Every save is written to the database at once and the cursor moves on, so nothing is lost if
 /// the editor is closed or the bot restarts.
 ///
@@ -461,7 +456,7 @@ mod tests {
             id: 1,
             name: "Bandos hilt".to_string(),
         });
-        editor.apply_form(2, 1, None);
+        editor.apply_form(2, None);
         assert_eq!(requirement_text(&editor), "2× **Bandos hilt**");
 
         editor.pick(Target::Set {

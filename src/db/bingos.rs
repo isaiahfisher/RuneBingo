@@ -213,6 +213,23 @@ pub async fn find_by_name(pool: &PgPool, guild_id: i64, name: &str) -> Result<Op
     .with_context(|| format!("failed to look up bingo {name:?} in guild {guild_id}"))
 }
 
+/// Finds a bingo by its id.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn find_by_id(pool: &PgPool, bingo_id: i64) -> Result<Option<Bingo>> {
+    sqlx::query_as::<_, Bingo>(
+        "SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
+                member_fee, guest_fee, team_size
+         FROM pvm_bingo.bingos
+         WHERE id = $1",
+    )
+    .bind(bingo_id)
+    .fetch_optional(pool)
+    .await
+    .with_context(|| format!("failed to look up bingo {bingo_id}"))
+}
+
 /// Sets how many active players each team of a bingo may hold, or removes the limit with `None`.
 ///
 /// Teams already larger than the new size are left as they are; the limit only stops more players

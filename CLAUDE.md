@@ -18,6 +18,7 @@ Discord bot, written in Rust, for managing RuneScape 3 PvM bingo events. It talk
 - `docs/runescape-platform-api.md`: notes on the Platform API (endpoints, limits, caveats). Read it before writing API code.
 - `src/wiki/`: RuneScape Wiki importer, run with `cargo run -- import-wiki-items`. It reads the wiki's MediaWiki API (never HTML) and generates `seeds/wiki_items.sql`; it never touches the database. Its configuration (manual boss groupings, exclusions, `api_name` spellings) is at the top of `src/wiki/import.rs`.
 - `src/poller/`: the drop poller, started from `main.rs`. Decisions are pure functions (`schedule.rs`, `limiter.rs`, `decide.rs`) and all I/O goes through the `EventSource` and `PollStore` traits, implemented for Jagex and Postgres in `live.rs`. Poller tests use in-memory fakes and an explicit `now`, never the database or the network.
+- `src/scoring/`: scoring as pure functions over a `ScoringInput` loaded by `db::scoring::load`. Every completed tile is worth 1 point; `tiles.points` is not used. Rulesets (`scoring/rulesets.rs`) are per-bingo, combinable, stored as a kind plus JSON settings in `pvm_bingo.bingo_rulesets`, and hook into fixed steps: drop assignment (`DropCountedOnlyOnce`) and bonus awards (row, column, blackout). Add a ruleset as a new enum variant handled in the step it changes. Automatic claims (`scoring/claims.rs`) are made by the poller and stored in `pvm_bingo.drop_claims`; a claim never changes.
 - `src/db/`: query functions.
 - `migrations/`: sqlx SQL migrations.
 

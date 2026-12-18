@@ -3,6 +3,7 @@ mod config;
 mod db;
 mod poller;
 mod runescape;
+mod scoring;
 mod services;
 mod state;
 mod wiki;

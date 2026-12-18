@@ -4,7 +4,6 @@ use crate::db::tiles::{NewTile, Target, Tile};
 const MAX_LABEL_CHARS: usize = 100;
 const MAX_COUNT: i64 = 100_000;
 const DEFAULT_COUNT: i32 = 1;
-const DEFAULT_POINTS: i32 = 1;
 
 /// Which kind of target the admin named. Exactly one of item and item set may be given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +38,6 @@ pub struct TileEdit<'a> {
     pub row: i64,
     pub column: i64,
     pub required_count: Option<i64>,
-    pub points: Option<i64>,
     pub item: Option<&'a str>,
     pub item_set: Option<&'a str>,
     pub mode: Option<CountMode>,
@@ -55,7 +53,6 @@ pub struct EditDraft<'a> {
     pub column: i32,
     choice: Option<TargetChoice<'a>>,
     required_count: Option<i32>,
-    points: Option<i32>,
     mode: Option<CountMode>,
     label: LabelChange,
 }
@@ -78,10 +75,6 @@ impl<'a> TileEdit<'a> {
             required_count: self
                 .required_count
                 .map(|value| bounded(value, 1, "The required count"))
-                .transpose()?,
-            points: self
-                .points
-                .map(|value| bounded(value, 0, "The points"))
                 .transpose()?,
             mode: self.mode,
             label,
@@ -122,10 +115,6 @@ impl<'a> EditDraft<'a> {
             .required_count
             .or(existing.map(|tile| tile.required_count))
             .unwrap_or(DEFAULT_COUNT);
-        let points = self
-            .points
-            .or(existing.map(|tile| tile.points))
-            .unwrap_or(DEFAULT_POINTS);
         let label = match self.label {
             LabelChange::Keep => existing.and_then(|tile| tile.label.clone()),
             LabelChange::Set(label) => label,
@@ -145,7 +134,6 @@ impl<'a> EditDraft<'a> {
             item_set_id,
             count_mode,
             required_count,
-            points,
             label,
         })
     }
@@ -173,25 +161,17 @@ pub fn cell_of(
     }
 }
 
-/// Reads the form of the board editor: drops needed, points and an optional label.
+/// Reads the form of the board editor: drops needed and an optional label.
 ///
-/// The count must be at least 1 and the points at least 0. A blank label means no label. Errors
-/// name the field that is wrong.
-pub fn parse_tile_form(
-    count: &str,
-    points: &str,
-    label: &str,
-) -> Result<(i32, i32, Option<String>), String> {
-    let number = |text: &str, min: i64, what: &str| {
-        let value = text
-            .trim()
-            .parse::<i64>()
-            .map_err(|_| format!("{what} must be a whole number."))?;
-        bounded(value, min, what)
-    };
+/// The count must be a whole number of at least 1. A blank label means no label. Errors name the
+/// field that is wrong.
+pub fn parse_tile_form(count: &str, label: &str) -> Result<(i32, Option<String>), String> {
+    let value = count
+        .trim()
+        .parse::<i64>()
+        .map_err(|_| "The required count must be a whole number.".to_string())?;
     Ok((
-        number(count, 1, "The required count")?,
-        number(points, 0, "The points")?,
+        bounded(value, 1, "The required count")?,
         clean_label(label)?,
     ))
 }
@@ -246,24 +226,19 @@ pub fn parse_drop(value: &str) -> DropName<'_> {
     }
 }
 
-/// Checks the amount, points and label given to `/tile set`, filling in the defaults.
+/// Checks the amount and label given to `/tile set`, filling in the defaults.
 ///
-/// A missing count or points is 1 and a missing or blank label means none. Errors state the limit
-/// that was broken.
+/// A missing count is 1 and a missing or blank label means none. Errors state the limit that was
+/// broken.
 pub fn check_tile_values(
     required_count: Option<i64>,
-    points: Option<i64>,
     label: Option<&str>,
-) -> Result<(i32, i32, Option<String>), String> {
+) -> Result<(i32, Option<String>), String> {
     Ok((
         required_count
             .map(|value| bounded(value, 1, "The required count"))
             .transpose()?
             .unwrap_or(DEFAULT_COUNT),
-        points
-            .map(|value| bounded(value, 0, "The points"))
-            .transpose()?
-            .unwrap_or(DEFAULT_POINTS),
         label.map(clean_label).transpose()?.flatten(),
     ))
 }
@@ -278,7 +253,6 @@ pub fn new_tile_for(
     target: &Target,
     mode: CountMode,
     required_count: i32,
-    points: i32,
     label: Option<String>,
 ) -> Result<NewTile, String> {
     let chosen = target.is_set().then_some(mode);
@@ -292,7 +266,6 @@ pub fn new_tile_for(
         item_set_id,
         count_mode,
         required_count,
-        points,
         label,
     })
 }
@@ -392,7 +365,6 @@ mod tests {
             target,
             count_mode: mode,
             required_count: 3,
-            points: 4,
             label: Some("Old".to_string()),
         }
     }
@@ -402,7 +374,6 @@ mod tests {
             row: 2,
             column: 3,
             required_count: None,
-            points: None,
             item: None,
             item_set: None,
             mode: None,
@@ -441,18 +412,14 @@ mod tests {
     }
 
     #[test]
-    fn counts_and_points_outside_their_range_are_refused() {
+    fn counts_outside_their_range_are_refused() {
         for count in [0, -1, 100_001, i64::MAX] {
             let mut asked = edit();
             asked.required_count = Some(count);
             assert!(asked.check(5, 5).unwrap_err().contains("required count"));
         }
         let mut asked = edit();
-        asked.points = Some(-1);
-        assert!(asked.check(5, 5).unwrap_err().contains("points"));
-        asked.points = Some(0);
-        assert!(asked.check(5, 5).is_ok());
-        asked.points = Some(100_000);
+        asked.required_count = Some(100_000);
         assert!(asked.check(5, 5).is_ok());
     }
 
@@ -470,7 +437,7 @@ mod tests {
         );
         let tile = draft.into_new_tile(9, None, &item()).unwrap();
         assert_eq!((tile.row, tile.column), (1, 2));
-        assert_eq!((tile.required_count, tile.points), (1, 1));
+        assert_eq!(tile.required_count, 1);
         assert_eq!(tile.label, None);
         assert_eq!(tile.count_mode, CountMode::Total);
         assert_eq!((tile.item_id, tile.item_set_id), (Some(1), None));
@@ -488,7 +455,7 @@ mod tests {
         let tile = draft
             .into_new_tile(9, Some(&existing), &existing.target)
             .unwrap();
-        assert_eq!((tile.required_count, tile.points), (3, 4));
+        assert_eq!(tile.required_count, 3);
         assert_eq!(tile.label.as_deref(), Some("Old"));
     }
 
@@ -497,7 +464,6 @@ mod tests {
         let existing = stored(item(), CountMode::Total);
         let mut asked = edit();
         asked.required_count = Some(8);
-        asked.points = Some(0);
         asked.label = Some("  New   label ");
 
         let tile = asked
@@ -506,7 +472,7 @@ mod tests {
             .into_new_tile(9, Some(&existing), &existing.target)
             .unwrap();
 
-        assert_eq!((tile.required_count, tile.points), (8, 0));
+        assert_eq!(tile.required_count, 8);
         assert_eq!(tile.label.as_deref(), Some("New label"));
     }
 
@@ -634,27 +600,22 @@ mod tests {
     #[test]
     fn the_editor_form_is_read_and_bounded() {
         assert_eq!(
-            parse_tile_form(" 2 ", "5", "  Hilt  hunt "),
-            Ok((2, 5, Some("Hilt hunt".to_string())))
+            parse_tile_form(" 2 ", "  Hilt  hunt "),
+            Ok((2, Some("Hilt hunt".to_string())))
         );
-        assert_eq!(parse_tile_form("1", "0", ""), Ok((1, 0, None)));
+        assert_eq!(parse_tile_form("1", ""), Ok((1, None)));
         assert!(
-            parse_tile_form("0", "1", "")
+            parse_tile_form("0", "")
                 .unwrap_err()
                 .contains("required count")
         );
         assert!(
-            parse_tile_form("1", "-1", "")
-                .unwrap_err()
-                .contains("points")
-        );
-        assert!(
-            parse_tile_form("two", "1", "")
+            parse_tile_form("two", "")
                 .unwrap_err()
                 .contains("whole number")
         );
-        assert!(parse_tile_form("1", "100001", "").is_err());
-        assert!(parse_tile_form("1", "1", &"x".repeat(101)).is_err());
+        assert!(parse_tile_form("100001", "").is_err());
+        assert!(parse_tile_form("1", &"x".repeat(101)).is_err());
     }
 
     #[test]
@@ -680,34 +641,29 @@ mod tests {
     }
 
     #[test]
-    fn tile_values_default_to_one_and_are_bounded() {
-        assert_eq!(check_tile_values(None, None, None), Ok((1, 1, None)));
+    fn tile_values_default_to_a_count_of_one_and_are_bounded() {
+        assert_eq!(check_tile_values(None, None), Ok((1, None)));
         assert_eq!(
-            check_tile_values(Some(3), Some(0), Some("  Hilt  hunt ")),
-            Ok((3, 0, Some("Hilt hunt".to_string())))
+            check_tile_values(Some(3), Some("  Hilt  hunt ")),
+            Ok((3, Some("Hilt hunt".to_string())))
         );
-        assert_eq!(check_tile_values(None, None, Some("   ")), Ok((1, 1, None)));
+        assert_eq!(check_tile_values(None, Some("   ")), Ok((1, None)));
         assert!(
-            check_tile_values(Some(0), None, None)
+            check_tile_values(Some(0), None)
                 .unwrap_err()
                 .contains("required count")
-        );
-        assert!(
-            check_tile_values(None, Some(-1), None)
-                .unwrap_err()
-                .contains("points")
         );
     }
 
     #[test]
     fn a_tile_for_a_cell_applies_the_count_rules() {
-        let single = new_tile_for(9, (1, 2), &item(), CountMode::Distinct, 2, 3, None).unwrap();
+        let single = new_tile_for(9, (1, 2), &item(), CountMode::Distinct, 2, None).unwrap();
         assert_eq!(single.count_mode, CountMode::Total);
         assert_eq!((single.row, single.column, single.bingo_id), (1, 2, 9));
 
-        let distinct = new_tile_for(9, (0, 0), &set(4), CountMode::Distinct, 4, 1, None).unwrap();
+        let distinct = new_tile_for(9, (0, 0), &set(4), CountMode::Distinct, 4, None).unwrap();
         assert_eq!(distinct.count_mode, CountMode::Distinct);
         assert_eq!((distinct.item_id, distinct.item_set_id), (None, Some(2)));
-        assert!(new_tile_for(9, (0, 0), &set(4), CountMode::Distinct, 5, 1, None).is_err());
+        assert!(new_tile_for(9, (0, 0), &set(4), CountMode::Distinct, 5, None).is_err());
     }
 }

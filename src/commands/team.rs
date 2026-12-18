@@ -50,7 +50,7 @@ fn clean_team_name(input: &str) -> Result<String, String> {
 ///
 /// Autocomplete only receives what the user has typed in one option, but the other options of the
 /// same command are in the interaction, which is how team suggestions know the chosen bingo.
-fn string_option(options: &[ResolvedOption<'_>], name: &str) -> Option<String> {
+pub(crate) fn string_option(options: &[ResolvedOption<'_>], name: &str) -> Option<String> {
     for option in options {
         match &option.value {
             ResolvedValue::String(value) if option.name == name => {
@@ -73,7 +73,10 @@ fn string_option(options: &[ResolvedOption<'_>], name: &str) -> Option<String> {
 /// Suggests teams of the bingo already chosen in the same command.
 ///
 /// Gives no suggestions until a bingo that exists on this server has been picked.
-async fn autocomplete_team_name(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
+pub(crate) async fn autocomplete_team_name(
+    ctx: Context<'_>,
+    partial: &str,
+) -> CreateAutocompleteResponse {
     let empty = CreateAutocompleteResponse::new();
     let poise::Context::Application(app) = ctx else {
         return empty;
@@ -98,7 +101,7 @@ async fn autocomplete_team_name(ctx: Context<'_>, partial: &str) -> CreateAutoco
 }
 
 /// Finds a team of a bingo by name, or tells the user privately that there is none.
-async fn find_team_or_reply(
+pub(crate) async fn find_team_or_reply(
     ctx: Context<'_>,
     bingo: &Bingo,
     name: &str,

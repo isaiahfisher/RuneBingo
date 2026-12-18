@@ -3,7 +3,7 @@ pub mod limiter;
 pub mod live;
 pub mod schedule;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 
 use anyhow::Result;
@@ -15,6 +15,7 @@ use crate::poller::decide::{decide, drop_names, may_have_missed_events, newest};
 use crate::poller::limiter::{Backoff, RateLimiter};
 use crate::poller::schedule::{PlayerState, due_at};
 use crate::runescape::events::{DropEvent, PlayerEvent};
+use crate::scoring::claims::FINALIZE_AFTER_END;
 
 /// How often the poller wakes to see who is due.
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
@@ -62,6 +63,23 @@ pub trait PollStore: Sync {
 
     /// Stores drops, ignoring ones already stored, and returns how many were new.
     fn insert_drops(&self, drops: &[NewDrop]) -> impl Future<Output = Result<u64>> + Send;
+
+    /// Makes the automatic claims for a bingo's banked drops, as
+    /// [`crate::scoring::claims::settle`] decides, and returns how many were made. With
+    /// `finalize` every banked drop is claimed. Does nothing for a bingo without the Drop counted
+    /// only once ruleset.
+    fn settle_claims(
+        &self,
+        bingo_id: i64,
+        finalize: bool,
+    ) -> impl Future<Output = Result<u64>> + Send;
+
+    /// The bingos with the Drop counted only once ruleset that ended long enough ago to be
+    /// finalized, so claims missed while the bot was down are made when it starts.
+    fn bingos_to_finalize(
+        &self,
+        now: DateTime<Utc>,
+    ) -> impl Future<Output = Result<Vec<i64>>> + Send;
 }
 
 /// The poller's limits, read from the environment at startup.
@@ -87,6 +105,7 @@ impl Default for PollerSettings {
 pub struct TickReport {
     pub polled: Vec<String>,
     pub stored: u64,
+    pub claimed: u64,
 }
 
 /// One RuneScape name due for a poll, with every sign-up that uses it.
@@ -102,6 +121,10 @@ struct DuePlayer {
 /// the rate limit, then stores the drops [`decide`] picks. A 429 pauses everything through
 /// [`Backoff`]. A name shared by several sign-ups is fetched once. All timing comes from the `now`
 /// passed to [`Poller::tick`], so tests drive it with a fake clock.
+///
+/// After storing drops it makes the automatic claims for those bingos. Once a bingo has ended and
+/// every one of its players has had the final poll, or [`FINALIZE_AFTER_END`] has passed, it
+/// claims every banked drop left, once per bingo.
 pub struct Poller<S, E> {
     store: S,
     source: E,
@@ -111,6 +134,8 @@ pub struct Poller<S, E> {
     states: HashMap<String, PlayerState>,
     targets: Vec<PollTarget>,
     targets_read_at: Option<DateTime<Utc>>,
+    finalized: HashSet<i64>,
+    swept: bool,
 }
 
 impl<S: PollStore, E: EventSource> Poller<S, E> {
@@ -125,6 +150,8 @@ impl<S: PollStore, E: EventSource> Poller<S, E> {
             states: HashMap::new(),
             targets: Vec::new(),
             targets_read_at: None,
+            finalized: HashSet::new(),
+            swept: false,
         }
     }
 
@@ -151,22 +178,112 @@ impl<S: PollStore, E: EventSource> Poller<S, E> {
             self.states.retain(|key, _| keys.contains(key));
         }
 
+        let mut report = TickReport::default();
+        if !self.swept {
+            self.swept = true;
+            for bingo_id in self.store.bingos_to_finalize(now).await? {
+                report.claimed += self.finalize(bingo_id).await;
+            }
+        }
+
         let allowed = self.limiter.available(now).min(self.settings.max_parallel);
         let batch: Vec<DuePlayer> = self.due_players(now).into_iter().take(allowed).collect();
         if batch.is_empty() {
-            return Ok(TickReport::default());
+            report.claimed += self.finalize_ended(now).await;
+            return Ok(report);
         }
         self.limiter.record(now, batch.len());
 
         let source = &self.source;
         let results = join_all(batch.iter().map(|player| source.fetch(&player.name))).await;
 
-        let mut report = TickReport::default();
+        let mut touched: BTreeSet<i64> = BTreeSet::new();
         for (player, result) in batch.into_iter().zip(results) {
             report.polled.push(player.name.clone());
-            report.stored += self.handle(player, result, now).await?;
+            let bingos: Vec<i64> = player
+                .targets
+                .iter()
+                .map(|target| target.bingo_id)
+                .collect();
+            let stored = self.handle(player, result, now).await?;
+            if stored > 0 {
+                touched.extend(bingos);
+            }
+            report.stored += stored;
         }
+        for bingo_id in touched {
+            if !self.finalized.contains(&bingo_id) {
+                report.claimed += self.settle(bingo_id, false).await;
+            }
+        }
+        report.claimed += self.finalize_ended(now).await;
         Ok(report)
+    }
+
+    /// Makes automatic claims for a bingo, logging a failure instead of stopping the tick.
+    async fn settle(&self, bingo_id: i64, finalize: bool) -> u64 {
+        match self.store.settle_claims(bingo_id, finalize).await {
+            Ok(made) => {
+                if made > 0 {
+                    tracing::info!(
+                        bingo_id,
+                        made,
+                        finalize,
+                        "claimed banked drops automatically"
+                    );
+                }
+                made
+            }
+            Err(error) => {
+                tracing::error!(
+                    bingo_id,
+                    error = format!("{error:#}"),
+                    "automatic claiming failed"
+                );
+                0
+            }
+        }
+    }
+
+    /// Claims every banked drop left in a bingo, once.
+    async fn finalize(&mut self, bingo_id: i64) -> u64 {
+        if !self.finalized.insert(bingo_id) {
+            return 0;
+        }
+        self.settle(bingo_id, true).await
+    }
+
+    /// Finalizes each ended bingo whose players have all had their final poll, or whose grace
+    /// period after the end has passed.
+    async fn finalize_ended(&mut self, now: DateTime<Utc>) -> u64 {
+        let mut ends: BTreeMap<i64, DateTime<Utc>> = BTreeMap::new();
+        for target in &self.targets {
+            ends.insert(target.bingo_id, target.bingo_ends_at);
+        }
+        let ready: Vec<i64> = ends
+            .into_iter()
+            .filter(|(bingo_id, ends_at)| {
+                now >= *ends_at
+                    && !self.finalized.contains(bingo_id)
+                    && (now >= *ends_at + FINALIZE_AFTER_END
+                        || self
+                            .targets
+                            .iter()
+                            .filter(|target| target.bingo_id == *bingo_id)
+                            .all(|target| {
+                                self.states
+                                    .get(&key_of(&target.runescape_name))
+                                    .and_then(|state| state.last_polled)
+                                    .is_some_and(|last| last >= *ends_at)
+                            }))
+            })
+            .map(|(bingo_id, _)| bingo_id)
+            .collect();
+        let mut made = 0;
+        for bingo_id in ready {
+            made += self.finalize(bingo_id).await;
+        }
+        made
     }
 
     /// The players due at `now`, most overdue first.

@@ -26,17 +26,13 @@ pub fn requirement(tile: &Tile) -> String {
     }
 }
 
-/// One line of a tile listing: the cell, the label if any, the requirement and the points.
+/// One line of a tile listing: the cell, the label if any, and the requirement.
 pub fn tile_line(tile: &Tile) -> String {
     let mut line = format!("`{}`", cell_label(tile.row, tile.column));
     if let Some(label) = &tile.label {
         line.push_str(&format!(" **{label}**"));
     }
-    line.push_str(&format!(
-        " · {} · {}",
-        requirement(tile),
-        plural(i64::from(tile.points), "point")
-    ));
+    line.push_str(&format!(" · {}", requirement(tile)));
     line
 }
 
@@ -73,7 +69,6 @@ mod tests {
             target,
             count_mode,
             required_count,
-            points: 3,
             label: None,
         }
     }
@@ -125,22 +120,18 @@ mod tests {
     }
 
     #[test]
-    fn a_line_shows_cell_label_requirement_and_points() {
+    fn a_line_shows_cell_label_and_requirement() {
         let mut t = tile(item("Bandos hilt"), CountMode::Total, 1);
         t.label = Some("Hilt hunt".to_string());
 
-        assert_eq!(
-            tile_line(&t),
-            "`R2 C3` **Hilt hunt** · 1× Bandos hilt · 3 points"
-        );
+        assert_eq!(tile_line(&t), "`R2 C3` **Hilt hunt** · 1× Bandos hilt");
     }
 
     #[test]
     fn a_line_without_a_label_skips_it() {
-        let mut t = tile(item("Bandos hilt"), CountMode::Total, 1);
-        t.points = 1;
+        let t = tile(item("Bandos hilt"), CountMode::Total, 1);
 
-        assert_eq!(tile_line(&t), "`R2 C3` · 1× Bandos hilt · 1 point");
+        assert_eq!(tile_line(&t), "`R2 C3` · 1× Bandos hilt");
     }
 
     #[test]

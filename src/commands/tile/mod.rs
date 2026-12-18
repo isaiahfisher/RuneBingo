@@ -192,7 +192,7 @@ async fn resolve_drop(pool: &sqlx::PgPool, name: DropName<'_>) -> anyhow::Result
 ///
 /// Both `cell` and `drop` suggest as you type: cells show what they hold, empty ones first, and
 /// drops search every item and item set. Whatever the cell held before is replaced: options left
-/// out take their defaults (1 drop, 1 point, counting total drops, no label). Use `/tile edit`
+/// out take their defaults (1 drop, counting total drops, no label). Use `/tile edit`
 /// to change some values and keep the rest. The reply is private.
 #[poise::command(
     slash_command,
@@ -215,10 +215,6 @@ pub async fn set(
     #[min = 1]
     #[max = 100000]
     required_count: Option<i64>,
-    #[description = "Points the tile is worth (default 1)"]
-    #[min = 0]
-    #[max = 100000]
-    points: Option<i64>,
     #[description = "How an item set is counted (default total drops)"] mode: Option<
         CountModeChoice,
     >,
@@ -241,11 +237,10 @@ pub async fn set(
         Ok(cell) => cell,
         Err(message) => return reply_private(ctx, message).await,
     };
-    let (required_count, points, label) =
-        match check_tile_values(required_count, points, label.as_deref()) {
-            Ok(values) => values,
-            Err(message) => return reply_private(ctx, message).await,
-        };
+    let (required_count, label) = match check_tile_values(required_count, label.as_deref()) {
+        Ok(values) => values,
+        Err(message) => return reply_private(ctx, message).await,
+    };
 
     let pool = &ctx.data().db;
     let Some(target) = resolve_drop(pool, parse_drop(&drop)).await? else {
@@ -272,7 +267,6 @@ pub async fn set(
         &target,
         mode.unwrap_or(CountMode::Total),
         required_count,
-        points,
         label,
     ) {
         Ok(tile) => tile,
@@ -310,7 +304,7 @@ async fn resolve_target(
 /// Changes one tile of the board, or places a tile in an empty cell.
 ///
 /// Only the options you give change. Everything else stays as it was. In an empty cell, give an
-/// `item` or an `item_set`, and the count and points default to 1. Row and column count from 1.
+/// `item` or an `item_set`, and the count defaults to 1. Row and column count from 1.
 /// Give a blank `label` to remove it. The reply is private.
 #[poise::command(
     slash_command,
@@ -340,10 +334,6 @@ pub async fn edit(
     #[max = 100000]
     required_count: Option<i64>,
     #[description = "How an item set is counted"] mode: Option<CountModeChoice>,
-    #[description = "Points the tile is worth"]
-    #[min = 0]
-    #[max = 100000]
-    points: Option<i64>,
     #[description = "A short name shown for the tile. Blank removes it"] label: Option<String>,
 ) -> Result<(), Error> {
     let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
@@ -353,7 +343,6 @@ pub async fn edit(
         row,
         column,
         required_count,
-        points,
         item: item.as_deref(),
         item_set: item_set.as_deref(),
         mode: mode.map(CountMode::from),
@@ -401,7 +390,6 @@ mod tests {
             },
             count_mode: CountMode::Total,
             required_count: 1,
-            points: 1,
             label: label.map(str::to_string),
         }
     }

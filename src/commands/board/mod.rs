@@ -1,6 +1,7 @@
 mod editor;
 mod grid;
 mod picker;
+pub(crate) mod status;
 mod wizard;
 
 use poise::serenity_prelude as serenity;
@@ -8,6 +9,7 @@ use serenity::{CreateEmbed, CreateEmbedFooter};
 
 use crate::commands::board::editor::Editor;
 use crate::commands::board::grid::render_grid;
+use crate::commands::board::status::status;
 use crate::commands::common::{
     autocomplete_bingo_name, find_bingo_or_reply, plural, reply_private,
 };
@@ -17,14 +19,14 @@ use crate::state::{Context, Error};
 
 const MAX_DESCRIPTION_CHARS: usize = 4000;
 
-/// Build, edit and show the board of a bingo.
+/// Build, edit and show the board of a bingo, and see how a team is doing on it.
 ///
-/// `show` is open to everyone. `create` and `edit` need Manage Server or a role named `bingo_admin`, so it
-/// carries its own check because the group also holds a public command.
+/// `show` and `status` are open to everyone. `create` and `edit` need Manage Server or a role
+/// named `bingo_admin`, each carrying its own check because the group also holds public commands.
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("create", "edit", "show"),
+    subcommands("create", "edit", "show", "status"),
     subcommand_required
 )]
 pub async fn board(_ctx: Context<'_>) -> Result<(), Error> {
@@ -75,7 +77,7 @@ fn board_text(rows: usize, columns: usize, tiles: &[Tile]) -> String {
 /// Starts building a bingo's board, one cell at a time, in a private editor.
 ///
 /// For each cell you pick a boss (or another group) and then its drop, or search by name, set how
-/// many are needed, the points and an optional label, then save and move on. Each tile is stored
+/// many are needed and an optional label, then save and move on. Each tile is stored
 /// as you save it. Use `/board edit` instead when the board already has tiles, or `/tile set` to
 /// fill one cell from a single command.
 #[poise::command(
@@ -186,7 +188,6 @@ mod tests {
             },
             count_mode: CountMode::Total,
             required_count: 1,
-            points: 1,
             label: label.map(str::to_string),
         }
     }
@@ -223,7 +224,7 @@ mod tests {
         let text = board_text(1, 2, &[tile(0, 0, "Bandos hilt", None)]);
 
         assert!(text.starts_with("```"));
-        assert!(text.contains("`R1 C1` · 1× Bandos hilt · 1 point"));
+        assert!(text.contains("`R1 C1` · 1× Bandos hilt"));
     }
 
     #[test]
