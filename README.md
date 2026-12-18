@@ -467,11 +467,19 @@ cargo fmt
 
 Tests that use the database create a temporary database for each test, using the `DATABASE_URL` from `.env`, so Postgres must be running.
 
-Until real item data exists, `seeds/dev_items.sql` loads about 70 placeholder item names and 11 item sets (for example `GWD1 hilts`) so tiles can be tried. It is not real drop data and can be run repeatedly without creating duplicates:
+`seeds/wiki_items.sql` loads the unique drops and pets of every combat and skilling boss on the RuneScape Wiki, with an item set per boss (for example `Amascut drops`), plus `Boss pets`, `Dag rings`, `Rex Matriarch hearts` and `Ascension signets`. It can be run repeatedly without creating duplicates:
 
 ```
-docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < seeds/dev_items.sql
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < seeds/wiki_items.sql
 ```
+
+The seed is generated from the wiki's API. Regenerate it after new bosses or drops are released, review the diff, then load it again:
+
+```
+cargo run -- import-wiki-items
+```
+
+The importer prints every set it built and anything that needs a look: bosses with no unique drops found, pets with no boss set, and items the wiki's Bosses page lists as special rewards that are missing from that boss's set. Hand-picked groupings, exclusions and Adventurer's Log spellings (`items.api_name`) are configured at the top of `src/wiki/import.rs`.
 
 More detail:
 

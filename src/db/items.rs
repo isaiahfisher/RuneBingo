@@ -10,7 +10,12 @@ use crate::runescape::events::clean_item_name;
 /// "Fleeting boots" and "fleeting boots" all resolve to the same row. Matching is
 /// case-insensitive, and the capitalisation of the first spelling ever stored is kept.
 ///
-/// The upsert deliberately rewrites the existing row to its own value on conflict. That makes
+/// An existing item also matches when the name equals its `api_name`, the spelling the
+/// Adventurer's Log uses where it differs from the wiki, such as "Devourer's armguard" for
+/// "Devourer's Guard". A match on `name` wins over a match on `api_name`, and the lowest ID wins
+/// among several items sharing one `api_name`. A new item is created only when nothing matches.
+///
+/// The insert deliberately rewrites the existing row to its own value on conflict. That makes
 /// `RETURNING id` work in a single statement and stays correct when two callers race to create
 /// the same item, at the cost of a redundant row write.
 ///
@@ -23,9 +28,20 @@ pub async fn get_or_create(pool: &PgPool, raw_name: &str) -> Result<i64> {
     }
 
     sqlx::query_scalar::<_, i64>(
-        "INSERT INTO pvm_bingo.items (name) VALUES ($1)
-         ON CONFLICT ((LOWER(name))) DO UPDATE SET name = pvm_bingo.items.name
-         RETURNING id",
+        "WITH found AS (
+             SELECT id FROM pvm_bingo.items
+             WHERE LOWER(name) = LOWER($1) OR LOWER(api_name) = LOWER($1)
+             ORDER BY LOWER(name) = LOWER($1) DESC, id
+             LIMIT 1
+         ), inserted AS (
+             INSERT INTO pvm_bingo.items (name)
+             SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM found)
+             ON CONFLICT ((LOWER(name))) DO UPDATE SET name = pvm_bingo.items.name
+             RETURNING id
+         )
+         SELECT id FROM found
+         UNION ALL
+         SELECT id FROM inserted",
     )
     .bind(&name)
     .fetch_one(pool)
@@ -33,17 +49,23 @@ pub async fn get_or_create(pool: &PgPool, raw_name: &str) -> Result<i64> {
     .with_context(|| format!("failed to get or create item {name:?}"))
 }
 
-/// Finds an item by its exact name, ignoring case, after cleaning the name like [`get_or_create`].
+/// Finds an item by its name or its `api_name`, ignoring case, after cleaning the name like
+/// [`get_or_create`], which also decides between several matches the same way.
 ///
 /// # Errors
 /// Returns an error if the query fails.
 pub async fn find_by_name(pool: &PgPool, raw_name: &str) -> Result<Option<Item>> {
     let name = clean_item_name(raw_name);
-    sqlx::query_as::<_, Item>("SELECT id, name FROM pvm_bingo.items WHERE LOWER(name) = LOWER($1)")
-        .bind(&name)
-        .fetch_optional(pool)
-        .await
-        .with_context(|| format!("failed to look up item {name:?}"))
+    sqlx::query_as::<_, Item>(
+        "SELECT id, name FROM pvm_bingo.items
+         WHERE LOWER(name) = LOWER($1) OR LOWER(api_name) = LOWER($1)
+         ORDER BY LOWER(name) = LOWER($1) DESC, id
+         LIMIT 1",
+    )
+    .bind(&name)
+    .fetch_optional(pool)
+    .await
+    .with_context(|| format!("failed to look up item {name:?}"))
 }
 
 /// An item as stored in the database.
@@ -133,6 +155,70 @@ mod tests {
         get_or_create(&pool, "fleeting boots").await.unwrap();
 
         assert_eq!(stored_name(&pool, id).await, "Fleeting boots");
+    }
+
+    async fn insert_with_api_name(pool: &PgPool, name: &str, api_name: &str) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO pvm_bingo.items (name, api_name) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(name)
+        .bind(api_name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn item_count(pool: &PgPool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM pvm_bingo.items")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn an_api_name_resolves_to_the_wiki_item_without_creating_one(pool: PgPool) {
+        let guard = insert_with_api_name(&pool, "Devourer's Guard", "Devourer's armguard").await;
+
+        let resolved = get_or_create(&pool, "a devourer's armguard").await.unwrap();
+
+        assert_eq!(resolved, guard);
+        assert_eq!(item_count(&pool).await, 1);
+    }
+
+    #[sqlx::test]
+    async fn a_name_match_wins_over_an_api_name_match(pool: PgPool) {
+        insert_with_api_name(&pool, "Warrior ring", "Warriors' ring").await;
+        let exact = insert_with_api_name(&pool, "Warriors' ring", "Something else").await;
+
+        assert_eq!(get_or_create(&pool, "Warriors' ring").await.unwrap(), exact);
+    }
+
+    #[sqlx::test]
+    async fn find_by_name_matches_an_api_name(pool: PgPool) {
+        let ring = insert_with_api_name(&pool, "Warrior ring", "Warriors' ring").await;
+
+        let found = find_by_name(&pool, "warriors' ring")
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(found.id, ring);
+        assert_eq!(found.name, "Warrior ring");
+    }
+
+    #[sqlx::test]
+    async fn an_api_name_must_be_trimmed_and_not_empty(pool: PgPool) {
+        let id = get_or_create(&pool, "Glacor core").await.unwrap();
+        let set = |value: &'static str| {
+            sqlx::query("UPDATE pvm_bingo.items SET api_name = $1 WHERE id = $2")
+                .bind(value)
+                .bind(id)
+                .execute(&pool)
+        };
+
+        assert!(set("Glacor core").await.is_ok());
+        assert!(set("").await.is_err());
+        assert!(set(" Glacor core").await.is_err());
     }
 
     #[sqlx::test]

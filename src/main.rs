@@ -4,6 +4,7 @@ mod db;
 mod runescape;
 mod services;
 mod state;
+mod wiki;
 
 #[cfg(test)]
 mod test_support;
@@ -15,7 +16,13 @@ use crate::config::Config;
 use crate::runescape::RunescapeClient;
 use crate::state::Data;
 
+/// The first command-line argument that runs the wiki item importer instead of the bot.
+const IMPORT_WIKI_ITEMS: &str = "import-wiki-items";
+
 /// Loads configuration, connects to Postgres, then starts the Discord bot.
+///
+/// Run as `rune_bingo import-wiki-items [OUTPUT]` instead to regenerate the item seed from the
+/// RuneScape Wiki; that needs no configuration and never connects to Discord or the database.
 ///
 /// `#[tokio::main]` turns this `async fn` into a normal `main` that boots the
 /// tokio runtime and blocks on it until the bot stops.
@@ -23,6 +30,11 @@ use crate::state::Data;
 async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
     tracing_subscriber::fmt::init();
+
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some(IMPORT_WIKI_ITEMS) {
+        return wiki::import::run(args.next().map(std::path::PathBuf::from)).await;
+    }
 
     let config = Config::from_env()?;
     let pool = db::connect(&config.database_url).await?;

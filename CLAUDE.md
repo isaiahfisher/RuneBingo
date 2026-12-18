@@ -16,6 +16,7 @@ Discord bot, written in Rust, for managing RuneScape 3 PvM bingo events. It talk
 - `src/commands/`: slash commands.
 - `src/runescape/`: Platform API client. It builds its own `reqwest::Client` with the project `User-Agent` set; never create a separate client for RuneScape requests.
 - `docs/runescape-platform-api.md`: notes on the Platform API (endpoints, limits, caveats). Read it before writing API code.
+- `src/wiki/`: RuneScape Wiki importer, run with `cargo run -- import-wiki-items`. It reads the wiki's MediaWiki API (never HTML) and generates `seeds/wiki_items.sql`; it never touches the database. Its configuration (manual boss groupings, exclusions, `api_name` spellings) is at the top of `src/wiki/import.rs`.
 - `src/db/`: query functions.
 - `migrations/`: sqlx SQL migrations.
 
@@ -37,4 +38,5 @@ Discord bot, written in Rust, for managing RuneScape 3 PvM bingo events. It talk
 - The database is `rune_bingo`. Each content type gets its own Postgres schema; PvM bingo tables live in `pvm_bingo` and must be schema-qualified (`pvm_bingo.bingo_participants`). Add a new schema, not new tables in `public`, if other content types are added later.
 - Migrations run automatically at bot startup and are embedded with `sqlx::migrate!`.
 - Postgres is published on `127.0.0.1:${POSTGRES_PORT}` (default 5434) because 5432/5433 are commonly taken by other local projects.
-- The bingo event data model is not designed yet. Don't add tables beyond `bingo_participants` without discussing it first.
+- The bingo data model is defined by the existing migrations in `migrations/`. Ask before creating any new table.
+- `items.name` is the wiki's name, cleaned with `clean_item_name`. `items.api_name` holds the Adventurer's Log spelling only where it differs (for example "Devourer's armguard" for "Devourer's Guard"); item lookups match either, preferring `name`.
