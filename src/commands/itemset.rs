@@ -1,7 +1,7 @@
 use poise::serenity_prelude as serenity;
-use serenity::{AutocompleteChoice, CreateAutocompleteResponse, CreateEmbed};
+use serenity::CreateEmbed;
 
-use crate::commands::common::reply_private;
+use crate::commands::common::{autocomplete_set_name, reply_private};
 use crate::commands::itemset_build::build;
 use crate::commands::pagination::{PageView, page_count, paged_reply};
 use crate::db::item_sets::{self, ItemSetSummary};
@@ -10,7 +10,6 @@ use crate::state::{Context, Error};
 
 const SETS_PER_PAGE: i64 = 10;
 const ITEMS_PER_PAGE: i64 = 15;
-const AUTOCOMPLETE_LIMIT: i64 = 25;
 
 /// Browse and build the shared library of item sets.
 #[poise::command(
@@ -73,23 +72,6 @@ pub async fn list(
         Ok(PageView { embed, total_pages })
     })
     .await
-}
-
-/// Suggests set names containing what the user has typed so far.
-async fn autocomplete_set_name(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
-    let sets = match item_sets::list(&ctx.data().db, partial, AUTOCOMPLETE_LIMIT, 0).await {
-        Ok(sets) => sets,
-        Err(error) => {
-            tracing::warn!(%error, "item set autocomplete failed");
-            Vec::new()
-        }
-    };
-
-    CreateAutocompleteResponse::new().set_choices(
-        sets.into_iter()
-            .map(|set| AutocompleteChoice::from(set.name))
-            .collect(),
-    )
 }
 
 /// Shows the items inside one set, fifteen to a page.

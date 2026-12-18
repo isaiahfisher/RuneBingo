@@ -1,7 +1,12 @@
 use poise::serenity_prelude as serenity;
-use serenity::{AutocompleteChoice, CreateAutocompleteResponse};
+use serenity::{
+    AutocompleteChoice, ComponentInteraction, CreateAutocompleteResponse, CreateEmbed,
+    EditInteractionResponse, ModalInteraction,
+};
 
 use crate::db::bingos::{self, Bingo};
+use crate::db::item_sets;
+use crate::db::items;
 use crate::db::participants::{self, Participant};
 use crate::state::{Context, Error};
 
@@ -153,6 +158,75 @@ pub(crate) fn suggestions(
         .set_choices(names.into_iter().map(AutocompleteChoice::from).collect())
 }
 
+/// Suggests item names that contain what has been typed.
+pub(crate) async fn autocomplete_item_name(
+    ctx: Context<'_>,
+    partial: &str,
+) -> CreateAutocompleteResponse {
+    let found = items::search(&ctx.data().db, partial, AUTOCOMPLETE_LIMIT, 0)
+        .await
+        .map(|found| found.into_iter().map(|item| item.name).collect());
+    suggestions("item", found)
+}
+
+/// Suggests item set names that contain what has been typed.
+pub(crate) async fn autocomplete_set_name(
+    ctx: Context<'_>,
+    partial: &str,
+) -> CreateAutocompleteResponse {
+    let found = item_sets::list(&ctx.data().db, partial, AUTOCOMPLETE_LIMIT, 0)
+        .await
+        .map(|found| found.into_iter().map(|set| set.name).collect());
+    suggestions("item set", found)
+}
+
+/// Shortens a name to fit Discord's 100 character limit for menu labels.
+pub(crate) fn truncate_label(name: &str) -> String {
+    name.chars().take(100).collect()
+}
+
+/// The latest interaction a user triggered in a running message.
+///
+/// Its token stays valid for 15 minutes from that moment, unlike the token of the original
+/// command, so it can still edit the message long after the command was run.
+#[derive(Clone)]
+pub(crate) enum Responder {
+    Component(Box<ComponentInteraction>),
+    Modal(Box<ModalInteraction>),
+}
+
+/// Replaces a message's content with a closing embed and removes its controls.
+///
+/// Tries the latest interaction first, since the original command's token expires 15 minutes
+/// after the command was run, then the original reply. A failure is logged and swallowed, because
+/// the message is only being tidied up and there is nobody left to tell.
+pub(crate) async fn close_message(
+    ctx: Context<'_>,
+    reply: &poise::ReplyHandle<'_>,
+    last: Option<&Responder>,
+    embed: CreateEmbed,
+) {
+    let edit = || {
+        EditInteractionResponse::new()
+            .embed(embed.clone())
+            .components(Vec::new())
+    };
+    let edited = match last {
+        Some(Responder::Component(interaction)) => interaction.edit_response(ctx, edit()).await,
+        Some(Responder::Modal(interaction)) => interaction.edit_response(ctx, edit()).await,
+        None => Err(serenity::Error::Other("no interaction to edit through")),
+    };
+    if edited.is_ok() {
+        return;
+    }
+    let fallback = poise::CreateReply::default()
+        .embed(embed)
+        .components(Vec::new());
+    if let Err(error) = reply.edit(ctx, fallback).await {
+        tracing::warn!(%error, "could not close a finished message");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +242,11 @@ mod tests {
         assert_eq!(plural(0, "drop"), "0 drops");
         assert_eq!(plural(1, "drop"), "1 drop");
         assert_eq!(plural(12, "member"), "12 members");
+    }
+
+    #[test]
+    fn long_labels_are_cut_to_discords_limit() {
+        assert_eq!(truncate_label(&"x".repeat(150)).chars().count(), 100);
+        assert_eq!(truncate_label("Short"), "Short");
     }
 }

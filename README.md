@@ -334,6 +334,57 @@ Shows a bingo's teams alphabetically, five to a page, with each team's members. 
 | --- | --- |
 | `bingo` | The bingo. |
 
+### `/board`
+
+The board of a bingo: a grid of tiles, each asking the team to collect a number of drops of one item, or from an item set. `/board show` is open to everyone, and `/board create` and `/board edit` are **Bingo admin** only. Tiles are made from the items and item sets the bot already stores, so build sets with `/itemset build` first. Changing a board never affects drops already recorded, and it works on a bingo that has ended too.
+
+#### `/board create` and `/board edit`
+
+Both open the same private editor, which works through the board one cell at a time. `/board create` is for a bingo with no tiles yet and starts on the first cell, and it refuses a bingo that already has tiles. `/board edit` opens the editor on the current board and starts on the first empty cell, so a half-built board carries on where it stopped. If every cell is filled, it starts on the first cell.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+
+The message shows a grid of the board with a `>` marking the cell you are on, then what that cell holds. For each cell:
+
+1. **Pick the drop** from the menu, which lists the stored items and item sets together, 25 to a page and sorted by name. **Previous page**, **Next page** and **Search** (names containing your text) change what the menu shows.
+2. **Amount, points, label** opens a form with how many drops are needed, the points and an optional label. A new cell starts with the amount and points of the last tile you saved, so a board of similar tiles goes quickly.
+3. For an item set, **Counting** switches between total drops and different items. A different-items count cannot ask for more than the set holds.
+4. **Save and next** stores the tile at once and moves to the next cell. On the last cell the button is **Save**.
+
+Other buttons: **Previous cell** moves back, **Jump to cell** asks for a row and column (counting from 1), **Clear cell** removes the tile in the cell, and **Done** closes the editor. Moving to another cell drops unsaved changes to the current one, and the message shows **unsaved changes** while there are any.
+
+Every tile is written to the database when you save it, so nothing is lost if you close the editor, if it times out after 15 idle minutes, or if the bot restarts. Resume with `/board edit`.
+
+#### `/board show`
+
+Posts the board in the channel. It shows a grid, with each cell showing the tile's label or the name of its item or set, cut to fit, and a dot for an empty cell. Below it, one line per tile gives its cell (for example `R2 C3`), the label, what it asks for and its points. A board with more than 12 columns, or a very large one, shows the lines without the grid. The footer says how many cells have a tile. If the board has no tiles, the reply is private and points to `/board create`.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+
+### `/tile edit`
+
+Changes one tile of a board, or places a tile in an empty cell. **Bingo admin** only, and the reply is private. Row and column count from 1, starting at the top left, and are checked against the board size the bingo was created with.
+
+Only the options you give change. Everything else stays as it was. In an empty cell, give an `item` or an `item_set`, and the count and points start at 1 unless you give them.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `row` | The row, from 1. |
+| `column` | The column, from 1. |
+| `item` | A single item to collect instead. Suggestions appear as you type. The item must already exist. |
+| `item_set` | An item set to collect from instead. Give either `item` or `item_set`, not both. |
+| `required_count` | How many drops are needed, 1 to 100000. |
+| `mode` | For item sets only. **Total drops** counts every matching drop. **Different items** counts each item of the set once, so it cannot ask for more than the set holds. A set tile keeps its mode when you edit something else. A single item is always counted in total. |
+| `points` | Points the tile is worth, 0 to 100000. |
+| `label` | A short name for the tile, up to 100 characters. Give a blank label to remove it. |
+
+If the options match what the tile already has, nothing is changed and the reply says so.
+
 ### `/itemset list`
 
 Lists the shared item sets, ten to a page, with each set's name and number of items. Anyone can use it, and the reply is private.
@@ -415,6 +466,12 @@ cargo fmt
 ```
 
 Tests that use the database create a temporary database for each test, using the `DATABASE_URL` from `.env`, so Postgres must be running.
+
+Until real item data exists, `seeds/dev_items.sql` loads about 70 placeholder item names and 11 item sets (for example `GWD1 hilts`) so tiles can be tried. It is not real drop data and can be run repeatedly without creating duplicates:
+
+```
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < seeds/dev_items.sql
+```
 
 More detail:
 

@@ -8,7 +8,7 @@ use serenity::{
     CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, InputTextStyle,
 };
 
-use crate::commands::common::reply_private;
+use crate::commands::common::{Responder, close_message, reply_private, truncate_label};
 use crate::commands::pagination::{clamp_page, page_count};
 use crate::db::item_sets::{self, CreateOutcome};
 use crate::db::items::{self, Item};
@@ -87,11 +87,6 @@ fn apply_selection(selected: &mut Vec<Item>, page_items: &[Item], chosen_ids: &[
             .cmp(&b.name.to_lowercase())
             .then(a.id.cmp(&b.id))
     });
-}
-
-/// Shortens a name to fit Discord's 100 character limit for menu labels.
-fn truncate_label(name: &str) -> String {
-    name.chars().take(100).collect()
 }
 
 /// Fetches the items to show for the draft's current source and page.
@@ -249,6 +244,7 @@ pub async fn build(
         )
         .await?;
     let message_id = reply.message().await?.id;
+    let mut last = None;
 
     while let Some(press) = ComponentInteractionCollector::new(ctx)
         .message_id(message_id)
@@ -257,6 +253,7 @@ pub async fn build(
         .await
     {
         let mut modal_response = None;
+        last = Some(Responder::Component(Box::new(press.clone())));
 
         match press.data.custom_id.as_str() {
             PICK => {
@@ -345,22 +342,24 @@ pub async fn build(
                 .components(rows),
         );
         match modal_response {
-            Some(modal) => modal.create_response(ctx, response).await?,
+            Some(modal) => {
+                last = Some(Responder::Modal(Box::new(modal.clone())));
+                modal.create_response(ctx, response).await?
+            }
             None => press.create_response(ctx, response).await?,
         }
     }
 
-    reply
-        .edit(
-            ctx,
-            poise::CreateReply::default()
-                .embed(closing_screen(
-                    "Timed out",
-                    "The builder was idle for too long. Nothing was saved.",
-                ))
-                .components(Vec::new()),
-        )
-        .await?;
+    close_message(
+        ctx,
+        &reply,
+        last.as_ref(),
+        closing_screen(
+            "Timed out",
+            "The builder was idle for too long. Nothing was saved.",
+        ),
+    )
+    .await;
     Ok(())
 }
 
@@ -439,11 +438,5 @@ mod tests {
         apply_selection(&mut selected, &page, &[1, 42]);
 
         assert_eq!(ids(&selected), [1]);
-    }
-
-    #[test]
-    fn long_labels_are_cut_to_discords_limit() {
-        assert_eq!(truncate_label(&"x".repeat(150)).chars().count(), 100);
-        assert_eq!(truncate_label("Short"), "Short");
     }
 }

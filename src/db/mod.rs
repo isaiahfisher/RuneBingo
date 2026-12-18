@@ -1,4 +1,5 @@
 pub mod bingos;
+pub mod count_mode;
 pub mod donations;
 pub mod drops;
 pub mod item_sets;
@@ -7,6 +8,7 @@ pub mod participants;
 pub mod relinks;
 pub mod status;
 pub mod teams;
+pub mod tiles;
 
 #[cfg(test)]
 mod schema_tests;

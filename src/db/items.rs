@@ -33,6 +33,19 @@ pub async fn get_or_create(pool: &PgPool, raw_name: &str) -> Result<i64> {
     .with_context(|| format!("failed to get or create item {name:?}"))
 }
 
+/// Finds an item by its exact name, ignoring case, after cleaning the name like [`get_or_create`].
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn find_by_name(pool: &PgPool, raw_name: &str) -> Result<Option<Item>> {
+    let name = clean_item_name(raw_name);
+    sqlx::query_as::<_, Item>("SELECT id, name FROM pvm_bingo.items WHERE LOWER(name) = LOWER($1)")
+        .bind(&name)
+        .fetch_optional(pool)
+        .await
+        .with_context(|| format!("failed to look up item {name:?}"))
+}
+
 /// An item as stored in the database.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Item {

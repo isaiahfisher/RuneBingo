@@ -7,6 +7,7 @@ use serenity::{
     CreateInteractionResponse, CreateInteractionResponseMessage,
 };
 
+use crate::commands::common::{Responder, close_message};
 use crate::state::{Context, Error};
 
 const PREVIOUS: &str = "page-previous";
@@ -74,12 +75,14 @@ where
     }
 
     let message_id = reply.message().await?.id;
+    let mut last = None;
     while let Some(press) = ComponentInteractionCollector::new(ctx)
         .message_id(message_id)
         .author_id(ctx.author().id)
         .timeout(IDLE_TIMEOUT)
         .await
     {
+        last = Some(Responder::Component(Box::new(press.clone())));
         match press.data.custom_id.as_str() {
             PREVIOUS => page -= 1,
             NEXT => page += 1,
@@ -105,14 +108,7 @@ where
             .await?;
     }
 
-    reply
-        .edit(
-            ctx,
-            poise::CreateReply::default()
-                .embed(view.embed)
-                .components(Vec::new()),
-        )
-        .await?;
+    close_message(ctx, &reply, last.as_ref(), view.embed).await;
     Ok(())
 }
 
