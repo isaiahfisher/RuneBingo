@@ -206,6 +206,21 @@ pub fn parse_cell(text: &str) -> Option<(i64, i64)> {
     }
 }
 
+/// Reads a typed cell such as `R2 C3` and checks it is on a board of this size, returning
+/// zero-based coordinates.
+///
+/// # Errors
+/// Returns a message for the admin when the text is not a cell or the cell is off the board.
+pub fn board_cell(text: &str, board_rows: i32, board_columns: i32) -> Result<(i32, i32), String> {
+    let (row, column) = parse_cell(text).ok_or_else(|| {
+        format!(
+            "**{}** is not a cell. Type it like `R2 C3` or `2,3`.",
+            text.trim()
+        )
+    })?;
+    cell_of(row, column, board_rows, board_columns)
+}
+
 /// The drop named in `/tile set`: an item or an item set chosen from the suggestions, or text the
 /// admin typed without choosing one, which may name either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -674,6 +689,11 @@ mod tests {
         }
         for text in ["", "R2", "1 2 3", "R99999999999999999999 C1"] {
             assert_eq!(parse_cell(text), None, "{text}");
+            assert!(
+                board_cell(text, 5, 5)
+                    .unwrap_err()
+                    .contains("is not a cell")
+            );
         }
     }
 

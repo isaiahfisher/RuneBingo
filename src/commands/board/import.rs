@@ -9,14 +9,12 @@ use serenity::{
 use crate::commands::board::board_text;
 use crate::commands::board::json::{self, PlannedTile};
 use crate::commands::board::picture::{checked_board_picture, fix_commands, missing_warning};
-use crate::commands::common::{plural, reply_private};
+use crate::commands::common::{plural, read_text_attachment, reply_private};
 use crate::db::bingos::Bingo;
 use crate::db::catalog;
 use crate::db::tiles::{self, NewTile, PlaceAllOutcome, Tile};
 use crate::state::{Context, Error};
 
-/// The largest board file accepted, far more than the biggest board needs.
-const MAX_FILE_BYTES: u32 = 64 * 1024;
 const SAVE_ID: &str = "board-json-save";
 const CANCEL_ID: &str = "board-json-cancel";
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(600);
@@ -33,52 +31,12 @@ pub enum Source<'a> {
     File(&'a Attachment),
 }
 
-/// Why an attached board file was refused before it was read.
-fn file_refusal(attachment: &Attachment) -> Option<String> {
-    if attachment.size > MAX_FILE_BYTES {
-        return Some(format!(
-            "`{}` is {} KB. A board file can be at most {} KB.",
-            attachment.filename,
-            attachment.size.div_ceil(1024),
-            MAX_FILE_BYTES / 1024
-        ));
-    }
-    None
-}
-
 /// Reads the board JSON from its source, replying with the reason and returning `None` when it
 /// cannot be read.
 async fn read_source(ctx: Context<'_>, source: Source<'_>) -> Result<Option<String>, Error> {
-    let attachment = match source {
-        Source::Text(text) => return Ok(Some(text.to_string())),
-        Source::File(attachment) => attachment,
-    };
-    if let Some(refusal) = file_refusal(attachment) {
-        reply_private(ctx, refusal).await?;
-        return Ok(None);
-    }
-    let bytes = match attachment.download().await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            tracing::warn!(%error, file = %attachment.filename, "failed to download a board file");
-            reply_private(
-                ctx,
-                "The file could not be downloaded from Discord. Try again.",
-            )
-            .await?;
-            return Ok(None);
-        }
-    };
-    match String::from_utf8(bytes) {
-        Ok(text) => Ok(Some(text)),
-        Err(_) => {
-            reply_private(
-                ctx,
-                format!("`{}` is not a text file.", attachment.filename),
-            )
-            .await?;
-            Ok(None)
-        }
+    match source {
+        Source::Text(text) => Ok(Some(text.to_string())),
+        Source::File(attachment) => read_text_attachment(ctx, attachment, "board file").await,
     }
 }
 

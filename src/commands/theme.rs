@@ -1,10 +1,11 @@
 use poise::serenity_prelude as serenity;
-use serenity::{Attachment, AutocompleteChoice, CreateAutocompleteResponse};
+use serenity::{Attachment, CreateAutocompleteResponse};
 
-use crate::assets::{clean_name, name_from_file};
+use crate::assets::{clean_name, upload_name};
 use crate::commands::board::picture::{theme_images, themed_board_picture};
 use crate::commands::common::{
-    author_id, autocomplete_bingo_name, find_bingo_or_reply, guild_id_of, plural, reply_private,
+    AUTOCOMPLETE_LIMIT, author_id, autocomplete_bingo_name, find_bingo_or_reply, guild_id_of,
+    plural, read_text_attachment, reply_private, suggestions,
 };
 use crate::commands::help::group_help;
 use crate::commands::tile::art::{autocomplete_image, store_upload};
@@ -14,15 +15,9 @@ use crate::db::themes::{self, SERVER_THEMES, SaveOutcome, ThemeRow};
 use crate::db::tiles;
 use crate::render::theme::{
     BackgroundFit, FontChoice, LogoPosition, Preset, ThemeSettings, TileStyle, parse_settings,
-    resolve, settings_json,
+    resolve, resolve_stored, settings_json,
 };
 use crate::state::{Context, Error};
-
-/// The largest theme file read, far more than any theme needs.
-const MAX_THEME_FILE_BYTES: u32 = 64 * 1024;
-
-/// The most theme names suggested at once, Discord's limit.
-const SUGGESTION_LIMIT: i64 = 25;
 
 /// Change how a bingo's board pictures look: pick a theme, try one, or make your server's own.
 ///
@@ -122,6 +117,43 @@ pub fn check_theme_name(name: &str) -> Result<String, String> {
     Ok(name)
 }
 
+/// The reply when theme settings do not resolve, listing every problem.
+fn refused_reply(problems: &[String]) -> String {
+    let bullets: Vec<String> = problems
+        .iter()
+        .map(|problem| format!("• {problem}"))
+        .collect();
+    format!(
+        "The theme was not saved. Fix these first:\n{}",
+        bullets.join("\n")
+    )
+}
+
+/// The reply after `/theme save`: what happened, a warning for each image named in the theme
+/// that this server has not uploaded (`absent`), and how to use it. A refusal for having too
+/// many themes says only that.
+fn saved_reply(name: &str, outcome: SaveOutcome, absent: &[&str]) -> String {
+    let mut text = match outcome {
+        SaveOutcome::TooMany => {
+            return format!(
+                "This server already has {}. Delete one with `/theme delete` first.",
+                plural(SERVER_THEMES, "theme")
+            );
+        }
+        SaveOutcome::Created => format!("Made the theme **{name}**."),
+        SaveOutcome::Replaced => format!(
+            "Changed the theme **{name}**. Bingos using it show the change at their next picture."
+        ),
+    };
+    for missing in absent {
+        text.push_str(&format!(
+            "\n⚠️ This server has no image named **{missing}** yet, so it is left out. Upload it with `/theme upload name:{missing}`."
+        ));
+    }
+    text.push_str("\nUse it with `/theme use`.");
+    text
+}
+
 /// One line describing a theme for `/theme list`.
 fn theme_line(row: &ThemeRow) -> String {
     let base = parse_settings(&row.settings)
@@ -158,21 +190,12 @@ async fn suggest_themes(
             guild_id,
             partial,
             own_only,
-            SUGGESTION_LIMIT,
+            AUTOCOMPLETE_LIMIT,
         )
         .await
     }
-    .await
-    .unwrap_or_else(|error| {
-        tracing::warn!(%error, "theme autocomplete failed");
-        Vec::new()
-    });
-    CreateAutocompleteResponse::new().set_choices(
-        found
-            .into_iter()
-            .map(|name| AutocompleteChoice::new(name.clone(), name))
-            .collect(),
-    )
+    .await;
+    suggestions("theme", found)
 }
 
 /// Finds a theme this server can use, replying when there is none.
@@ -189,46 +212,6 @@ async fn find_theme_or_reply(ctx: Context<'_>, name: &str) -> Result<Option<Them
         .await?;
     }
     Ok(found)
-}
-
-/// Reads theme JSON from an attached file, replying with the reason and returning `None` when it
-/// cannot be read.
-async fn read_file(ctx: Context<'_>, attachment: &Attachment) -> Result<Option<String>, Error> {
-    if attachment.size > MAX_THEME_FILE_BYTES {
-        reply_private(
-            ctx,
-            format!(
-                "`{}` is too large for a theme file (at most {} KB).",
-                attachment.filename,
-                MAX_THEME_FILE_BYTES / 1024
-            ),
-        )
-        .await?;
-        return Ok(None);
-    }
-    let bytes = match attachment.download().await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            tracing::warn!(%error, file = %attachment.filename, "failed to download a theme file");
-            reply_private(
-                ctx,
-                "The file could not be downloaded from Discord. Try again.",
-            )
-            .await?;
-            return Ok(None);
-        }
-    };
-    match String::from_utf8(bytes) {
-        Ok(text) => Ok(Some(text)),
-        Err(_) => {
-            reply_private(
-                ctx,
-                format!("`{}` is not a text file.", attachment.filename),
-            )
-            .await?;
-            Ok(None)
-        }
-    }
 }
 
 /// Draws a bingo's board in a theme and sends it privately with `text`, or the text alone when
@@ -365,10 +348,7 @@ pub async fn preview(
         Some(row) => (row.name.clone(), row.settings.clone()),
         None => ("classic".to_string(), "{}".to_string()),
     };
-    let look = match parse_settings(&settings)
-        .map_err(|error| vec![error])
-        .and_then(|settings| resolve(&settings))
-    {
+    let look = match resolve_stored(&settings) {
         Ok(look) => look,
         Err(problems) => {
             return reply_private(
@@ -452,7 +432,7 @@ pub async fn save(
     let pool = &ctx.data().db;
     let given = match (&json, &json_file) {
         (Some(text), _) => Some(text.clone()),
-        (None, Some(file)) => match read_file(ctx, file).await? {
+        (None, Some(file)) => match read_text_attachment(ctx, file, "theme file").await? {
             Some(text) => Some(text),
             None => return Ok(()),
         },
@@ -484,25 +464,13 @@ pub async fn save(
     );
     let look = match resolve(&settings) {
         Ok(look) => look,
-        Err(problems) => {
-            return reply_private(
-                ctx,
-                format!(
-                    "The theme was not saved. Fix these first:\n{}",
-                    problems
-                        .iter()
-                        .map(|problem| format!("• {problem}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ),
-            )
-            .await;
-        }
+        Err(problems) => return reply_private(ctx, refused_reply(&problems)).await,
     };
     let wanted = theme_images(&look);
     let found = assets::find_images(pool, guild_id, &wanted).await?;
-    let absent: Vec<&String> = wanted
+    let absent: Vec<&str> = wanted
         .iter()
+        .map(String::as_str)
         .filter(|name| {
             !found
                 .iter()
@@ -512,29 +480,8 @@ pub async fn save(
 
     let stored = settings_json(&settings, false);
     let outcome = themes::save(pool, guild_id, &name, &stored, author_id(ctx)?).await?;
-    let mut text = match outcome {
-        SaveOutcome::TooMany => {
-            return reply_private(
-                ctx,
-                format!(
-                    "This server already has {}. Delete one with `/theme delete` first.",
-                    plural(SERVER_THEMES, "theme")
-                ),
-            )
-            .await;
-        }
-        SaveOutcome::Created => format!("Made the theme **{name}**."),
-        SaveOutcome::Replaced => format!(
-            "Changed the theme **{name}**. Bingos using it show the change at their next picture."
-        ),
-    };
-    for missing in absent {
-        text.push_str(&format!(
-            "\n⚠️ This server has no image named **{missing}** yet, so it is left out. Upload it with `/theme upload name:{missing}`."
-        ));
-    }
-    text.push_str("\nUse it with `/theme use`.");
-    match preview_bingo {
+    let text = saved_reply(&name, outcome, &absent);
+    match preview_bingo.filter(|_| outcome != SaveOutcome::TooMany) {
         Some(bingo) => {
             ctx.defer_ephemeral().await?;
             send_preview(ctx, &bingo, look, text).await
@@ -632,8 +579,7 @@ pub async fn upload(
     #[description = "The image (PNG, JPEG, WebP or GIF)"] file: Attachment,
     #[description = "A name for it (default its file name)"] name: Option<String>,
 ) -> Result<(), Error> {
-    let chosen = name.unwrap_or_else(|| name_from_file(&file.filename));
-    let image_name = match clean_name(&chosen) {
+    let image_name = match upload_name(name.as_deref(), &file.filename) {
         Ok(image_name) => image_name,
         Err(message) => return reply_private(ctx, message).await,
     };
@@ -681,6 +627,27 @@ mod tests {
         assert_eq!(settings.logo, None);
         assert_eq!(settings.logo_position, None);
         assert_eq!(settings.footer, None);
+    }
+
+    #[test]
+    fn the_save_reply_says_what_happened_and_warns_about_missing_images() {
+        let created = saved_reply("Black Sails", SaveOutcome::Created, &["Crest"]);
+        let replaced = saved_reply("Black Sails", SaveOutcome::Replaced, &[]);
+        let refused = saved_reply("Black Sails", SaveOutcome::TooMany, &["Crest"]);
+
+        assert!(created.starts_with("Made the theme **Black Sails**."));
+        assert!(
+            created
+                .ends_with("Upload it with `/theme upload name:Crest`.\nUse it with `/theme use`.")
+        );
+        assert!(replaced.starts_with("Changed the theme"));
+        assert!(!replaced.contains("⚠️"));
+        assert!(refused.starts_with("This server already has 25 themes."));
+        assert!(!refused.contains("Crest"));
+        assert_eq!(
+            refused_reply(&["a".to_string(), "b".to_string()]),
+            "The theme was not saved. Fix these first:\n• a\n• b"
+        );
     }
 
     #[test]

@@ -4,7 +4,8 @@ use serenity::{CreateEmbed, CreateEmbedFooter};
 use crate::commands::board::grid::render_grid;
 use crate::commands::board::picture::{status_alt_text, status_picture};
 use crate::commands::common::{
-    author_id, autocomplete_bingo_name, find_bingo_or_reply, plural, reply_private,
+    MAX_EMBED_DESCRIPTION, author_id, autocomplete_bingo_name, bounded_list, find_bingo_or_reply,
+    plural, reply_private,
 };
 use crate::commands::team::{autocomplete_team_name, find_team_or_reply};
 use crate::commands::tile::messages::cell_label;
@@ -14,17 +15,8 @@ use crate::scoring::progress::TileProgress;
 use crate::scoring::{self, AwardKind, Board, BoardTile, ScoringInput, Standings, TeamStanding};
 use crate::state::{Context, Error};
 
-const MAX_DESCRIPTION_CHARS: usize = 4000;
 const DONE_MARK: &str = "✅";
 const OPEN_MARK: &str = "⬜";
-
-/// The name a tile is shown by: its label, or its item or set name.
-pub fn tile_name(tile: &BoardTile) -> String {
-    tile.tile
-        .label
-        .clone()
-        .unwrap_or_else(|| tile.tile.target.name().to_string())
-}
 
 /// What each grid cell shows for a team: a tick and the name when done, otherwise the progress
 /// and the name, such as `1/4 GWD1 Hilts`. Empty cells stay empty.
@@ -35,7 +27,7 @@ fn status_cells(board: &Board, standing: &TeamStanding) -> Vec<Option<String>> {
     for (tile, progress) in board.tiles.iter().zip(&standing.progress) {
         let index = tile.tile.row as usize * columns + tile.tile.column as usize;
         if let Some(cell) = cells.get_mut(index) {
-            let name = tile_name(tile);
+            let name = tile.tile.name();
             *cell = Some(if progress.is_done() {
                 format!("✓ {name}")
             } else {
@@ -56,7 +48,7 @@ fn progress_line(tile: &BoardTile, progress: &TileProgress) -> String {
     let mut line = format!(
         "`{}` {mark} **{}** · {}/{}",
         cell_label(tile.tile.row, tile.tile.column),
-        tile_name(tile),
+        tile.tile.name(),
         progress.have,
         progress.required
     );
@@ -168,22 +160,13 @@ pub fn picture_text(
 /// left out.
 fn push_tile_lines<'a>(
     text: &mut String,
-    tiles: impl ExactSizeIterator<Item = (&'a BoardTile, &'a TileProgress)>,
+    tiles: impl Iterator<Item = (&'a BoardTile, &'a TileProgress)>,
 ) {
-    let total = tiles.len();
-    let mut shown = 0;
-    for (tile, progress) in tiles {
-        let line = progress_line(tile, progress);
-        if text.chars().count() + line.chars().count() + 1 > MAX_DESCRIPTION_CHARS {
-            break;
-        }
-        text.push_str(&line);
-        text.push('\n');
-        shown += 1;
-    }
-    if shown < total {
-        text.push_str(&format!("…and {} more", total - shown));
-    }
+    let lines: Vec<String> = tiles
+        .map(|(tile, progress)| progress_line(tile, progress))
+        .collect();
+    let budget = MAX_EMBED_DESCRIPTION.saturating_sub(text.chars().count());
+    text.push_str(&bounded_list(&lines, budget));
 }
 
 /// The line under the title of a team's progress picture: team, points, tiles done and rank.

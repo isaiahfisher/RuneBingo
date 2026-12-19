@@ -6,21 +6,19 @@ use poise::serenity_prelude as serenity;
 use serenity::{AutocompleteChoice, CreateAutocompleteResponse, ResolvedValue};
 
 use crate::commands::common::{
-    autocomplete_bingo_name, autocomplete_item_name, autocomplete_set_name, find_bingo_or_reply,
-    guild_id_of, reply_private, truncate_label,
+    AUTOCOMPLETE_LIMIT, autocomplete_bingo_name, autocomplete_item_name, autocomplete_set_name,
+    find_bingo_or_reply, guild_id_of, reply_private, truncate_label,
 };
 use crate::commands::help::group_help;
 use crate::commands::tile::input::{
-    DropName, TargetChoice, TargetSource, TileEdit, cell_of, check_tile_values, clean_detail,
-    drop_value, new_tile_for, parse_cell, parse_drop,
+    DropName, TargetChoice, TargetSource, TileEdit, board_cell, check_tile_values, clean_detail,
+    drop_value, new_tile_for, parse_drop,
 };
 use crate::commands::tile::messages::{cell_label, placed_message, unchanged_message};
 use crate::db::bingos;
 use crate::db::count_mode::CountMode;
 use crate::db::tiles::{self, NewTile, Target, Tile};
 use crate::state::{Context, Error};
-
-const SUGGESTION_LIMIT: usize = 25;
 
 /// How a tile counts drops, as offered in `/tile edit`.
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
@@ -103,10 +101,7 @@ fn cell_suggestions(
                 .iter()
                 .find(|tile| tile.row == row && tile.column == column);
             let shown = match tile {
-                Some(tile) => tile
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| tile.target.name().to_string()),
+                Some(tile) => tile.name().to_string(),
                 None => "empty".to_string(),
             };
             let name = truncate_label(&format!("{cell} · {shown}"));
@@ -122,7 +117,7 @@ fn cell_suggestions(
     empty
         .into_iter()
         .chain(filled)
-        .take(SUGGESTION_LIMIT)
+        .take(AUTOCOMPLETE_LIMIT as usize)
         .collect()
 }
 
@@ -175,7 +170,7 @@ fn drop_suggestion_name(target: &Target) -> String {
 /// A set's suggestion shows its size, so "General Graardor drops · item set of 8" is easy to tell
 /// from a single item.
 async fn autocomplete_drop(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
-    let found = tiles::search_targets(&ctx.data().db, partial, SUGGESTION_LIMIT as i64, 0)
+    let found = tiles::search_targets(&ctx.data().db, partial, AUTOCOMPLETE_LIMIT, 0)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(%error, "drop autocomplete failed");
@@ -239,17 +234,7 @@ pub async fn set(
     let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
         return Ok(());
     };
-    let Some((row, column)) = parse_cell(&cell) else {
-        return reply_private(
-            ctx,
-            format!(
-                "**{}** is not a cell. Pick one from the suggestions or type it like `R2 C3`.",
-                cell.trim()
-            ),
-        )
-        .await;
-    };
-    let cell = match cell_of(row, column, bingo.board_rows, bingo.board_columns) {
+    let cell = match board_cell(&cell, bingo.board_rows, bingo.board_columns) {
         Ok(cell) => cell,
         Err(message) => return reply_private(ctx, message).await,
     };

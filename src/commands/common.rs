@@ -1,6 +1,6 @@
 use poise::serenity_prelude as serenity;
 use serenity::{
-    AutocompleteChoice, ComponentInteraction, CreateAutocompleteResponse, CreateEmbed,
+    Attachment, AutocompleteChoice, ComponentInteraction, CreateAutocompleteResponse, CreateEmbed,
     EditInteractionResponse, ModalInteraction,
 };
 
@@ -10,7 +10,11 @@ use crate::db::items;
 use crate::db::participants::{self, Participant};
 use crate::state::{Context, Error};
 
-const AUTOCOMPLETE_LIMIT: i64 = 25;
+/// The most suggestions Discord shows for an autocompleted option.
+pub(crate) const AUTOCOMPLETE_LIMIT: i64 = 25;
+
+/// The longest embed description the bot writes, safely under Discord's 4096 character limit.
+pub(crate) const MAX_EMBED_DESCRIPTION: usize = 4000;
 
 /// Converts a Discord id, such as a user or guild id, to the signed integer the database stores.
 ///
@@ -130,17 +134,10 @@ pub(crate) async fn autocomplete_bingo_name(
         return CreateAutocompleteResponse::new();
     };
 
-    let names =
-        match bingos::names_matching(&ctx.data().db, guild_id, partial, AUTOCOMPLETE_LIMIT).await {
-            Ok(names) => names,
-            Err(error) => {
-                tracing::warn!(%error, "bingo name autocomplete failed");
-                Vec::new()
-            }
-        };
-
-    CreateAutocompleteResponse::new()
-        .set_choices(names.into_iter().map(AutocompleteChoice::from).collect())
+    suggestions(
+        "bingo name",
+        bingos::names_matching(&ctx.data().db, guild_id, partial, AUTOCOMPLETE_LIMIT).await,
+    )
 }
 
 /// Builds an autocomplete response from names, logging a failed lookup instead of hiding it.
@@ -178,6 +175,98 @@ pub(crate) async fn autocomplete_set_name(
         .await
         .map(|found| found.into_iter().map(|set| set.name).collect());
     suggestions("item set", found)
+}
+
+/// The largest attached text file read, such as board or theme JSON: far more than either needs.
+pub(crate) const MAX_TEXT_FILE_BYTES: u32 = 64 * 1024;
+
+/// Why an attached file is refused before it is downloaded, or `None` when its size is fine.
+/// `what` names the kind of file, such as `board file`.
+pub(crate) fn oversized_file(
+    file_name: &str,
+    size: u32,
+    max_bytes: u32,
+    what: &str,
+) -> Option<String> {
+    (size > max_bytes).then(|| {
+        format!(
+            "`{file_name}` is {} KB. A {what} can be at most {} KB.",
+            size.div_ceil(1024),
+            max_bytes / 1024
+        )
+    })
+}
+
+/// Downloads an attached text file of at most [`MAX_TEXT_FILE_BYTES`], such as board or theme
+/// JSON. When it is too large, cannot be downloaded or is not text, the reason is sent privately
+/// and `None` returned. `what` names the kind of file in those replies.
+pub(crate) async fn read_text_attachment(
+    ctx: Context<'_>,
+    attachment: &Attachment,
+    what: &str,
+) -> Result<Option<String>, Error> {
+    if let Some(refusal) = oversized_file(
+        &attachment.filename,
+        attachment.size,
+        MAX_TEXT_FILE_BYTES,
+        what,
+    ) {
+        reply_private(ctx, refusal).await?;
+        return Ok(None);
+    }
+    let bytes = match attachment.download().await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(%error, file = %attachment.filename, what, "failed to download an attached file");
+            reply_private(
+                ctx,
+                "The file could not be downloaded from Discord. Try again.",
+            )
+            .await?;
+            return Ok(None);
+        }
+    };
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(Some(text)),
+        Err(_) => {
+            reply_private(
+                ctx,
+                format!("`{}` is not a text file.", attachment.filename),
+            )
+            .await?;
+            Ok(None)
+        }
+    }
+}
+
+/// Joins lines, one per row, keeping whole lines while the text fits in `budget` characters and
+/// ending with a count of the lines left out, such as `…and 3 more`, so a reply never passes
+/// Discord's size limits.
+pub(crate) fn bounded_list(lines: &[String], budget: usize) -> String {
+    let mut text = String::new();
+    for (shown, line) in lines.iter().enumerate() {
+        if text.chars().count() + line.chars().count() + 1 > budget {
+            text.push_str(&format!("…and {} more", lines.len() - shown));
+            return text;
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    text.trim_end().to_string()
+}
+
+/// Joins at most `max_lines` lines, one per row, ending with a count of the rest.
+pub(crate) fn capped_list(lines: &[String], max_lines: usize) -> String {
+    let mut text = lines
+        .iter()
+        .take(max_lines)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    if lines.len() > max_lines {
+        text.push_str(&format!("\n…and {} more", lines.len() - max_lines));
+    }
+    text
 }
 
 /// Shortens a name to fit Discord's 100 character limit for menu labels.
@@ -242,6 +331,26 @@ mod tests {
         assert_eq!(plural(0, "drop"), "0 drops");
         assert_eq!(plural(1, "drop"), "1 drop");
         assert_eq!(plural(12, "member"), "12 members");
+    }
+
+    #[test]
+    fn only_files_over_the_limit_are_refused() {
+        assert_eq!(oversized_file("a.json", 2048, 2048, "board file"), None);
+        assert_eq!(
+            oversized_file("a.json", 2049, 2048, "board file").as_deref(),
+            Some("`a.json` is 3 KB. A board file can be at most 2 KB.")
+        );
+    }
+
+    #[test]
+    fn lists_keep_whole_lines_and_count_the_rest() {
+        let lines: Vec<String> = ["alpha", "beta", "gamma"].map(str::to_string).to_vec();
+
+        assert_eq!(bounded_list(&lines, 100), "alpha\nbeta\ngamma");
+        assert_eq!(bounded_list(&lines, 12), "alpha\nbeta\n…and 1 more");
+        assert_eq!(capped_list(&lines, 5), "alpha\nbeta\ngamma");
+        assert_eq!(capped_list(&lines, 1), "alpha\n…and 2 more");
+        assert_eq!(capped_list(&[], 1), "");
     }
 
     #[test]

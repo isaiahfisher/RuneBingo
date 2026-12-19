@@ -179,6 +179,18 @@ pub fn clean_name(name: &str) -> Result<String, String> {
     Ok(name)
 }
 
+/// The name an upload is stored under: `given` when the admin typed one, otherwise the file's
+/// own name (see [`name_from_file`]), checked with [`clean_name`].
+///
+/// # Errors
+/// Returns a message for the admin when the name cannot be used.
+pub fn upload_name(given: Option<&str>, file_name: &str) -> Result<String, String> {
+    match given {
+        Some(given) => clean_name(given),
+        None => clean_name(&name_from_file(file_name)),
+    }
+}
+
 /// The name an upload gets when none is given: its file name without the extension, with any
 /// character a name cannot use turned into `-`, cut to [`MAX_NAME_CHARS`] characters.
 pub fn name_from_file(file_name: &str) -> String {
@@ -303,6 +315,13 @@ mod tests {
             "Great-Amascut-bleed"
         );
         assert_eq!(name_from_file("???.jpg"), "image");
+    }
+
+    #[test]
+    fn an_upload_is_named_as_given_or_after_its_file() {
+        assert_eq!(upload_name(Some(" Crest "), "x.png").unwrap(), "Crest");
+        assert_eq!(upload_name(None, "Black Sails.png").unwrap(), "Black-Sails");
+        assert!(upload_name(Some("a/b"), "x.png").is_err());
     }
 
     #[test]

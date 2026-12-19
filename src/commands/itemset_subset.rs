@@ -9,7 +9,7 @@ use serenity::{
     CreateSelectMenuKind, CreateSelectMenuOption,
 };
 
-use crate::commands::common::{Responder, close_message, truncate_label};
+use crate::commands::common::{Responder, capped_list, close_message, truncate_label};
 use crate::commands::itemset_build::created_message;
 use crate::db::item_sets::{self, CreateOutcome};
 use crate::db::items::Item;
@@ -54,11 +54,13 @@ fn summary(source: &str, items: &[Item], chosen: &HashSet<i64>) -> String {
         picked.len(),
         items.len()
     );
-    for item in picked.iter().take(MAX_LISTED) {
-        text.push_str(&format!("\n• {}", item.name));
-    }
-    if picked.len() > MAX_LISTED {
-        text.push_str(&format!("\n…and {} more", picked.len() - MAX_LISTED));
+    let bullets: Vec<String> = picked
+        .iter()
+        .map(|item| format!("• {}", item.name))
+        .collect();
+    if !bullets.is_empty() {
+        text.push('\n');
+        text.push_str(&capped_list(&bullets, MAX_LISTED));
     }
     text
 }

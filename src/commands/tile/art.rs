@@ -1,15 +1,16 @@
 use poise::serenity_prelude as serenity;
-use serenity::{Attachment, AutocompleteChoice, CreateAutocompleteResponse};
+use serenity::{Attachment, CreateAutocompleteResponse};
 
 use crate::assets::{
-    MAX_UPLOAD_BYTES, MAX_UPLOAD_SIDE, SERVER_BYTES, SERVER_FILES, check_quota, clean_name,
-    name_from_file, prepare_image,
+    MAX_UPLOAD_BYTES, MAX_UPLOAD_SIDE, SERVER_BYTES, SERVER_FILES, check_quota, prepare_image,
+    upload_name,
 };
 use crate::commands::common::{
-    author_id, autocomplete_bingo_name, find_bingo_or_reply, guild_id_of, plural, reply_private,
+    AUTOCOMPLETE_LIMIT, author_id, autocomplete_bingo_name, bounded_list, find_bingo_or_reply,
+    guild_id_of, plural, reply_private, suggestions,
 };
 use crate::commands::tile::autocomplete_cell;
-use crate::commands::tile::input::{cell_of, parse_cell};
+use crate::commands::tile::input::board_cell;
 use crate::commands::tile::messages::cell_label;
 use crate::db::assets::{self, NewImage, SaveOutcome};
 use crate::db::tile_art::{ArtPiece, MAX_ART};
@@ -19,8 +20,8 @@ use crate::state::{Context, Error};
 /// The longest wiki file name accepted as an icon.
 const MAX_ICON_NAME_CHARS: usize = 100;
 
-/// The most image names suggested at once, Discord's limit.
-const SUGGESTION_LIMIT: i64 = 25;
+/// The longest private reply the image list writes, under Discord's 2000 character limit.
+const MAX_REPLY_CHARS: usize = 1900;
 
 /// What `/tile art` was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,19 +100,10 @@ pub(crate) async fn autocomplete_image(
 ) -> CreateAutocompleteResponse {
     let found = async {
         let guild_id = guild_id_of(ctx)?;
-        assets::search_image_names(&ctx.data().db, guild_id, partial, SUGGESTION_LIMIT).await
+        assets::search_image_names(&ctx.data().db, guild_id, partial, AUTOCOMPLETE_LIMIT).await
     }
-    .await
-    .unwrap_or_else(|error| {
-        tracing::warn!(%error, "image autocomplete failed");
-        Vec::new()
-    });
-    CreateAutocompleteResponse::new().set_choices(
-        found
-            .into_iter()
-            .map(|name| AutocompleteChoice::new(name.clone(), name))
-            .collect(),
-    )
+    .await;
+    suggestions("image", found)
 }
 
 /// Checks, shrinks and stores an uploaded image under `name` for the command's server.
@@ -228,14 +220,7 @@ pub async fn art(
     let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
         return Ok(());
     };
-    let Some((row, column)) = parse_cell(&cell) else {
-        return reply_private(
-            ctx,
-            format!("**{}** is not a cell. Type it like `R2 C3`.", cell.trim()),
-        )
-        .await;
-    };
-    let (row, column) = match cell_of(row, column, bingo.board_rows, bingo.board_columns) {
+    let (row, column) = match board_cell(&cell, bingo.board_rows, bingo.board_columns) {
         Ok(cell) => cell,
         Err(message) => return reply_private(ctx, message).await,
     };
@@ -258,8 +243,7 @@ pub async fn art(
             let Some(attachment) = file.as_ref() else {
                 return Ok(());
             };
-            let chosen = name.unwrap_or_else(|| name_from_file(&attachment.filename));
-            let image_name = match clean_name(&chosen) {
+            let image_name = match upload_name(name.as_deref(), &attachment.filename) {
                 Ok(image_name) => image_name,
                 Err(message) => return reply_private(ctx, message).await,
             };
@@ -340,26 +324,23 @@ pub async fn images(ctx: Context<'_>) -> Result<(), Error> {
         megabytes(total),
         SERVER_BYTES / (1024 * 1024)
     );
-    let mut shown = 0;
-    for asset in &found {
-        let size = match (asset.width, asset.height) {
-            (Some(width), Some(height)) => format!("{width}×{height}, "),
-            _ => String::new(),
-        };
-        let line = format!(
-            "\n• **{}** · {size}{:.2} MB",
-            asset.name,
-            megabytes(asset.byte_size)
-        );
-        if text.chars().count() + line.chars().count() > 1900 {
-            break;
-        }
-        text.push_str(&line);
-        shown += 1;
-    }
-    if shown < found.len() {
-        text.push_str(&format!("\n…and {} more", found.len() - shown));
-    }
+    let lines: Vec<String> = found
+        .iter()
+        .map(|asset| {
+            let size = match (asset.width, asset.height) {
+                (Some(width), Some(height)) => format!("{width}×{height}, "),
+                _ => String::new(),
+            };
+            format!(
+                "• **{}** · {size}{:.2} MB",
+                asset.name,
+                megabytes(asset.byte_size)
+            )
+        })
+        .collect();
+    text.push('\n');
+    let budget = MAX_REPLY_CHARS.saturating_sub(text.chars().count());
+    text.push_str(&bounded_list(&lines, budget));
     reply_private(ctx, text).await
 }
 

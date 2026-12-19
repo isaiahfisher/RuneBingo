@@ -76,7 +76,7 @@ pub fn board_view(bingo: &Bingo, tiles: &[Tile], catalog: &Catalog) -> BoardView
             .map(|tile| CellView {
                 row: tile.row as usize,
                 column: tile.column as usize,
-                title: cell_title(tile),
+                title: tile.name().to_string(),
                 detail: tile.detail.clone(),
                 badge: badge(tile),
                 art: match &tile.art {
@@ -117,13 +117,6 @@ pub fn hide_dates(mut view: BoardView, bingo: &Bingo) -> BoardView {
     let dates = date_range(bingo.starts_at, bingo.ends_at);
     view.subtitles.retain(|subtitle| *subtitle != dates);
     view
-}
-
-/// The cell's title: its label, or else the name of its item or set.
-pub fn cell_title(tile: &Tile) -> String {
-    tile.label
-        .clone()
-        .unwrap_or_else(|| tile.target.name().to_string())
 }
 
 /// The count a cell asks for, shown as a badge, or `None` for a single drop of one item.
@@ -372,10 +365,10 @@ mod tests {
     #[test]
     fn the_title_is_the_label_or_the_target_name() {
         let mut tile = item_tile("Glacor core", 1);
-        assert_eq!(cell_title(&tile), "Glacor core");
+        assert_eq!(tile.name(), "Glacor core");
 
         tile.label = Some("Frozen Core".to_string());
-        assert_eq!(cell_title(&tile), "Frozen Core");
+        assert_eq!(tile.name(), "Frozen Core");
     }
 
     fn plain(row: usize, column: usize, art: &[&str]) -> CellView {

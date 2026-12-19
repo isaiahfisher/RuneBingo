@@ -233,11 +233,7 @@ impl Editor {
                         .unwrap_or_else(|| "?".to_string());
                     return Some(format!(">{shown}"));
                 }
-                slot.as_ref().map(|tile| {
-                    tile.label
-                        .clone()
-                        .unwrap_or_else(|| tile.target.name().to_string())
-                })
+                slot.as_ref().map(|tile| tile.name().to_string())
             })
             .collect()
     }

@@ -174,7 +174,46 @@ fn stretched_cell(board: (f32, f32), grid: (usize, usize), cell: f32, ratio: f32
     }
 }
 
-/// Lays out the board with cells of the given size, on a canvas that just holds it.
+/// A theme's logo at the size it is drawn.
+struct Logo {
+    piece: ArtPiece,
+    position: LogoPosition,
+    width: f32,
+    height: f32,
+}
+
+impl Logo {
+    /// Whether the logo sits in the footer row rather than beside or above the title.
+    fn at_bottom(&self) -> bool {
+        matches!(
+            self.position,
+            LogoPosition::BottomLeft | LogoPosition::BottomRight
+        )
+    }
+}
+
+/// Where the grid of cells sits: its top-left corner, each cell's size and the gap between cells.
+struct Grid {
+    x: f32,
+    y: f32,
+    cell_width: f32,
+    cell_height: f32,
+    gap: f32,
+}
+
+impl Grid {
+    fn cell(&self, row: usize, column: usize) -> Rect {
+        Rect {
+            x: self.x + (self.cell_width + self.gap) * column as f32,
+            y: self.y + (self.cell_height + self.gap) * row as f32,
+            width: self.cell_width,
+            height: self.cell_height,
+        }
+    }
+}
+
+/// Lays out the board with cells of the given size, on a canvas that just holds it: the heading,
+/// the row and column headers, the cells, then the footer.
 fn arrange_board(
     view: &BoardView,
     theme: &Theme,
@@ -188,93 +227,142 @@ fn arrange_board(
     let width = (theme.margin * 2.0 + theme.header_gutter + grid_width).ceil();
 
     let mut shapes = Vec::new();
-    let logo = theme.logo.as_ref().and_then(|(name, position)| {
-        let piece = ArtPiece::Image(name.clone());
-        let (native_width, native_height) = *icon_sizes.get(&piece)?;
-        let scale = (theme.logo_max_width / native_width.max(1.0))
-            .min(theme.logo_max_height / native_height.max(1.0))
-            .min(LOGO_MAX_SCALE);
-        Some((
-            piece,
-            *position,
-            native_width * scale,
-            native_height * scale,
-        ))
-    });
+    let logo = sized_logo(theme, icon_sizes);
+    let top = push_heading(&mut shapes, view, theme, measure, width, logo.as_ref());
+    let grid = Grid {
+        x: theme.margin + theme.header_gutter,
+        y: top + theme.header_gutter,
+        cell_width,
+        cell_height,
+        gap: theme.gap,
+    };
+    push_headers(&mut shapes, view, theme, &grid, top);
+    push_cells(&mut shapes, view, theme, measure, icon_sizes, &grid);
+    let bottom = push_footer(
+        &mut shapes,
+        theme,
+        measure,
+        width,
+        logo.as_ref().filter(|logo| logo.at_bottom()),
+        grid.y + grid_height,
+    );
 
+    Scene {
+        width: width as u32,
+        height: (bottom + theme.margin).ceil() as u32,
+        background: theme.background.clone(),
+        background_image: None,
+        backdrop: theme.backdrop,
+        shapes,
+    }
+}
+
+/// The theme's logo scaled to fit its box, enlarged at most [`LOGO_MAX_SCALE`] times, or `None`
+/// when the theme has none or its image is not available.
+fn sized_logo(theme: &Theme, icon_sizes: &HashMap<ArtPiece, (f32, f32)>) -> Option<Logo> {
+    let (name, position) = theme.logo.as_ref()?;
+    let piece = ArtPiece::Image(name.clone());
+    let (native_width, native_height) = *icon_sizes.get(&piece)?;
+    let scale = (theme.logo_max_width / native_width.max(1.0))
+        .min(theme.logo_max_height / native_height.max(1.0))
+        .min(LOGO_MAX_SCALE);
+    Some(Logo {
+        piece,
+        position: *position,
+        width: native_width * scale,
+        height: native_height * scale,
+    })
+}
+
+/// Adds the title, the lines under it and a logo placed at the top, and returns where the column
+/// headers start. A logo beside the title narrows the title on both sides so it stays centred; one
+/// above the title pushes it down.
+fn push_heading(
+    shapes: &mut Vec<Shape>,
+    view: &BoardView,
+    theme: &Theme,
+    measure: &dyn Measure,
+    width: f32,
+    logo: Option<&Logo>,
+) -> f32 {
     let mut top = theme.margin;
     let mut text_width = width - theme.margin * 2.0;
-    if let Some((piece, position, logo_width, logo_height)) = &logo {
-        let x = match position {
-            LogoPosition::TopLeft => Some(theme.margin),
-            LogoPosition::TopRight => Some(width - theme.margin - logo_width),
-            LogoPosition::Top => Some((width - logo_width) / 2.0),
-            LogoPosition::BottomLeft | LogoPosition::BottomRight => None,
+    if let Some(logo) = logo.filter(|logo| !logo.at_bottom()) {
+        let x = match logo.position {
+            LogoPosition::TopLeft => theme.margin,
+            LogoPosition::TopRight => width - theme.margin - logo.width,
+            _ => (width - logo.width) / 2.0,
         };
-        if let Some(x) = x {
-            shapes.push(logo_shape(
-                piece,
-                x,
-                theme.margin,
-                *logo_width,
-                *logo_height,
-            ));
-        }
-        match position {
-            LogoPosition::TopLeft | LogoPosition::TopRight => {
-                text_width -= (logo_width + theme.gap) * 2.0;
-            }
-            LogoPosition::Top => top += logo_height + theme.gap,
-            LogoPosition::BottomLeft | LogoPosition::BottomRight => {}
+        shapes.push(logo_shape(
+            &logo.piece,
+            x,
+            theme.margin,
+            logo.width,
+            logo.height,
+        ));
+        if logo.position == LogoPosition::Top {
+            top += logo.height + theme.gap;
+        } else {
+            text_width -= (logo.width + theme.gap) * 2.0;
         }
     }
     let text_width = text_width.max(theme.min_cell);
     let title = fit_style(measure, &view.title, &theme.title, text_width);
-    top = push_lines(&mut shapes, &title, &theme.title, width / 2.0, top);
+    top = push_lines(shapes, &title, &theme.title, width / 2.0, top);
     for subtitle in &view.subtitles {
         top += theme.subtitle.sizes.max * 0.3;
         let fitted = fit_style(measure, subtitle, &theme.subtitle, text_width);
-        top = push_lines(&mut shapes, &fitted, &theme.subtitle, width / 2.0, top);
+        top = push_lines(shapes, &fitted, &theme.subtitle, width / 2.0, top);
     }
-    if let Some((_, LogoPosition::TopLeft | LogoPosition::TopRight, _, logo_height)) = &logo {
-        top = top.max(theme.margin + logo_height);
+    if let Some(logo) = logo.filter(|logo| {
+        matches!(
+            logo.position,
+            LogoPosition::TopLeft | LogoPosition::TopRight
+        )
+    }) {
+        top = top.max(theme.margin + logo.height);
     }
-    top += theme.margin * 0.6;
+    top + theme.margin * 0.6
+}
 
-    let grid_x = theme.margin + theme.header_gutter;
-    let grid_y = top + theme.header_gutter;
-    let cell_rect = |row: usize, column: usize| Rect {
-        x: grid_x + (cell_width + theme.gap) * column as f32,
-        y: grid_y + (cell_height + theme.gap) * row as f32,
-        width: cell_width,
-        height: cell_height,
-    };
-
-    let header_size = theme.header.sizes.max;
+/// Adds the `C1`, `C2`… labels above the grid and `R1`, `R2`… beside it, matching the cells
+/// admins type. `top` is where the column labels' band starts.
+fn push_headers(shapes: &mut Vec<Shape>, view: &BoardView, theme: &Theme, grid: &Grid, top: f32) {
+    let size = theme.header.sizes.max;
     for column in 0..view.columns {
-        let rect = cell_rect(0, column);
         shapes.push(text_shape(
             &format!("C{}", column + 1),
             &theme.header,
-            header_size,
-            rect.center_x(),
-            top + (theme.header_gutter - header_size) / 2.0 + header_size * ASCENT * 0.85,
+            size,
+            grid.cell(0, column).center_x(),
+            top + (theme.header_gutter - size) / 2.0 + size * ASCENT * 0.85,
         ));
     }
     for row in 0..view.rows {
-        let rect = cell_rect(row, 0);
+        let rect = grid.cell(row, 0);
         shapes.push(text_shape(
             &format!("R{}", row + 1),
             &theme.header,
-            header_size,
+            size,
             theme.margin + theme.header_gutter / 2.0 - theme.gap / 4.0,
-            rect.y + rect.height / 2.0 + header_size * 0.35,
+            rect.y + rect.height / 2.0 + size * 0.35,
         ));
     }
+}
 
+/// Adds every cell: a filled cell's box in its state's style with its contents, or a dashed empty
+/// box.
+fn push_cells(
+    shapes: &mut Vec<Shape>,
+    view: &BoardView,
+    theme: &Theme,
+    measure: &dyn Measure,
+    icon_sizes: &HashMap<ArtPiece, (f32, f32)>,
+    grid: &Grid,
+) {
     for row in 0..view.rows {
         for column in 0..view.columns {
-            let rect = cell_rect(row, column);
+            let rect = grid.cell(row, column);
             match view
                 .cells
                 .iter()
@@ -286,7 +374,7 @@ fn arrange_board(
                         _ => theme.cell.clone(),
                     };
                     shapes.push(Shape::Box { rect, style });
-                    push_cell(&mut shapes, theme, measure, icon_sizes, rect, content);
+                    push_cell(shapes, theme, measure, icon_sizes, rect, content);
                 }
                 None => shapes.push(Shape::Box {
                     rect,
@@ -295,58 +383,54 @@ fn arrange_board(
             }
         }
     }
+}
 
-    let mut bottom = grid_y + grid_height;
-    let bottom_logo = logo.as_ref().filter(|(_, position, _, _)| {
-        matches!(
-            position,
-            LogoPosition::BottomLeft | LogoPosition::BottomRight
-        )
-    });
-    if theme.footer.is_some() || bottom_logo.is_some() {
-        let footer_top = bottom + theme.margin * 0.6;
-        let mut footer_width = width - theme.margin * 2.0;
-        let mut row_height: f32 = 0.0;
-        if let Some((piece, position, logo_width, logo_height)) = bottom_logo {
-            let x = if *position == LogoPosition::BottomLeft {
-                theme.margin
-            } else {
-                width - theme.margin - logo_width
-            };
-            shapes.push(logo_shape(piece, x, footer_top, *logo_width, *logo_height));
-            footer_width -= (logo_width + theme.gap) * 2.0;
-            row_height = *logo_height;
-        }
-        if let Some(footer) = &theme.footer {
-            let fitted = fit_style(
-                measure,
-                footer,
-                &theme.footer_text,
-                footer_width.max(theme.min_cell),
-            );
-            let text_height = fitted.size * LINE_HEIGHT * fitted.lines.len() as f32;
-            let text_top = footer_top + (row_height - text_height).max(0.0) / 2.0;
-            push_lines(
-                &mut shapes,
-                &fitted,
-                &theme.footer_text,
-                width / 2.0,
-                text_top,
-            );
-            row_height = row_height.max(text_height);
-        }
-        bottom = footer_top + row_height;
+/// Adds the footer row under the grid, the footer text centred with a bottom logo beside it, and
+/// returns where the row ends. Without a footer or a bottom logo nothing is added and
+/// `grid_bottom` is returned.
+fn push_footer(
+    shapes: &mut Vec<Shape>,
+    theme: &Theme,
+    measure: &dyn Measure,
+    width: f32,
+    logo: Option<&Logo>,
+    grid_bottom: f32,
+) -> f32 {
+    if theme.footer.is_none() && logo.is_none() {
+        return grid_bottom;
     }
-
-    let height = (bottom + theme.margin).ceil();
-    Scene {
-        width: width as u32,
-        height: height as u32,
-        background: theme.background.clone(),
-        background_image: None,
-        backdrop: theme.backdrop,
-        shapes,
+    let footer_top = grid_bottom + theme.margin * 0.6;
+    let mut footer_width = width - theme.margin * 2.0;
+    let mut row_height: f32 = 0.0;
+    if let Some(logo) = logo {
+        let x = if logo.position == LogoPosition::BottomLeft {
+            theme.margin
+        } else {
+            width - theme.margin - logo.width
+        };
+        shapes.push(logo_shape(
+            &logo.piece,
+            x,
+            footer_top,
+            logo.width,
+            logo.height,
+        ));
+        footer_width -= (logo.width + theme.gap) * 2.0;
+        row_height = logo.height;
     }
+    if let Some(footer) = &theme.footer {
+        let fitted = fit_style(
+            measure,
+            footer,
+            &theme.footer_text,
+            footer_width.max(theme.min_cell),
+        );
+        let text_height = fitted.size * LINE_HEIGHT * fitted.lines.len() as f32;
+        let text_top = footer_top + (row_height - text_height).max(0.0) / 2.0;
+        push_lines(shapes, &fitted, &theme.footer_text, width / 2.0, text_top);
+        row_height = row_height.max(text_height);
+    }
+    footer_top + row_height
 }
 
 /// Lays out the inside of one filled cell: title and detail line at the top, badge at the bottom

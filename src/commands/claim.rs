@@ -5,8 +5,8 @@ use serenity::{
 };
 
 use crate::commands::common::{
-    author_id, autocomplete_bingo_name, db_id, find_bingo_or_reply, guild_id_of, reply_private,
-    truncate_label,
+    AUTOCOMPLETE_LIMIT, author_id, autocomplete_bingo_name, db_id, find_bingo_or_reply,
+    guild_id_of, reply_private, truncate_label,
 };
 use crate::commands::help::group_help;
 use crate::commands::team::string_option;
@@ -16,8 +16,6 @@ use crate::db::{claims, participants, scoring as score_data};
 use crate::scoring::claims::FINALIZE_AFTER_END;
 use crate::scoring::{self, BoardTile, RecordedDrop, ScoringInput, Standings};
 use crate::state::{Context, Error};
-
-const AUTOCOMPLETE_LIMIT: usize = 25;
 
 /// Why a claim cannot be made, written for the person claiming.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,10 +99,7 @@ pub fn tile_label(tile: &BoardTile) -> String {
     format!(
         "{} · {}",
         cell_label(tile.tile.row, tile.tile.column),
-        tile.tile
-            .label
-            .clone()
-            .unwrap_or_else(|| tile.tile.target.name().to_string())
+        tile.tile.name()
     )
 }
 
@@ -178,7 +173,7 @@ async fn autocomplete_drop(ctx: Context<'_>, partial: &str) -> CreateAutocomplet
         .into_iter()
         .map(|drop| (drop_label(drop), drop.id.to_string()))
         .filter(|(label, _)| label.to_lowercase().contains(&typed))
-        .take(AUTOCOMPLETE_LIMIT)
+        .take(AUTOCOMPLETE_LIMIT as usize)
         .map(|(label, value)| AutocompleteChoice::new(truncate_label(&label), value))
         .collect();
     CreateAutocompleteResponse::new().set_choices(choices)
@@ -204,7 +199,7 @@ async fn autocomplete_tile(ctx: Context<'_>, partial: &str) -> CreateAutocomplet
         .filter(|tile| fits.contains(&tile.tile.id))
         .map(|tile| (tile_label(tile), tile.tile.id.to_string()))
         .filter(|(label, _)| label.to_lowercase().contains(&typed))
-        .take(AUTOCOMPLETE_LIMIT)
+        .take(AUTOCOMPLETE_LIMIT as usize)
         .map(|(label, value)| AutocompleteChoice::new(truncate_label(&label), value))
         .collect();
     CreateAutocompleteResponse::new().set_choices(choices)

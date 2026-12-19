@@ -2,13 +2,12 @@ use poise::serenity_prelude as serenity;
 use serenity::{CreateEmbed, CreateEmbedFooter};
 
 use crate::commands::common::{
-    autocomplete_bingo_name, find_bingo_or_reply, plural, reply_private,
+    MAX_EMBED_DESCRIPTION, autocomplete_bingo_name, bounded_list, find_bingo_or_reply, plural,
+    reply_private,
 };
 use crate::db::scoring as score_data;
 use crate::scoring::{self, TeamStanding};
 use crate::state::{Context, Error};
-
-const MAX_DESCRIPTION_CHARS: usize = 4000;
 
 /// One leaderboard line: rank, team, points, tiles done and when the team reached its score.
 ///
@@ -33,24 +32,21 @@ pub fn standing_line(standing: &TeamStanding, tied: bool, tile_count: usize) -> 
     line
 }
 
-/// The leaderboard text: one line per team in rank order, cut to fit Discord's embed limit.
+/// The leaderboard text: one line per team in rank order, cut to fit Discord's embed limit with a
+/// count of the teams left out.
 pub fn leaderboard_text(teams: &[TeamStanding], tile_count: usize) -> String {
-    let mut text = String::new();
-    for standing in teams {
-        let tied = teams
-            .iter()
-            .filter(|other| other.rank == standing.rank)
-            .count()
-            > 1;
-        let line = standing_line(standing, tied, tile_count);
-        if text.chars().count() + line.chars().count() + 1 > MAX_DESCRIPTION_CHARS {
-            text.push('…');
-            break;
-        }
-        text.push_str(&line);
-        text.push('\n');
-    }
-    text.trim_end().to_string()
+    let lines: Vec<String> = teams
+        .iter()
+        .map(|standing| {
+            let tied = teams
+                .iter()
+                .filter(|other| other.rank == standing.rank)
+                .count()
+                > 1;
+            standing_line(standing, tied, tile_count)
+        })
+        .collect();
+    bounded_list(&lines, MAX_EMBED_DESCRIPTION)
 }
 
 /// Ranks the teams of a bingo in the channel.

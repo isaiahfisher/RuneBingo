@@ -5,7 +5,7 @@ use poise::serenity_prelude as serenity;
 use serenity::CreateAttachment;
 
 use crate::assets::StoredKind;
-use crate::commands::common::plural;
+use crate::commands::common::{capped_list, plural};
 use crate::commands::tile::messages::cell_label;
 use crate::db::assets;
 use crate::db::bingos::Bingo;
@@ -14,7 +14,7 @@ use crate::db::themes;
 use crate::db::tile_art::ArtPiece;
 use crate::db::tiles::Tile;
 use crate::render::images::ArtImage;
-use crate::render::theme::{Theme, parse_settings, resolve};
+use crate::render::theme::{Theme, resolve_stored};
 use crate::render::view::{
     BoardView, CellStatus, board_view, hide_dates, image_names, with_status,
 };
@@ -60,10 +60,9 @@ pub fn alt_text(bingo: &Bingo, tiles: &[Tile]) -> String {
         plural(tiles.len() as i64, "tile"),
         plural(cells, "cell")
     );
-    let lines = tiles.iter().map(|tile| {
-        let name = tile.label.as_deref().unwrap_or(tile.target.name());
-        format!("R{} C{}: {name}.", tile.row + 1, tile.column + 1)
-    });
+    let lines = tiles
+        .iter()
+        .map(|tile| format!("R{} C{}: {}.", tile.row + 1, tile.column + 1, tile.name()));
     capped(header, lines)
 }
 
@@ -80,7 +79,7 @@ pub fn status_alt_text(
         .iter()
         .zip(progress)
         .map(|(tile, (have, required, done))| {
-            let name = tile.label.as_deref().unwrap_or(tile.target.name());
+            let name = tile.name();
             let state = if *done {
                 "done".to_string()
             } else {
@@ -190,7 +189,7 @@ pub fn missing_warning(cells: &[CellMissing], missing: &MissingArt, max_lines: u
             )
         })
         .collect();
-    cut_lines(&lines, max_lines)
+    capped_list(&lines, max_lines)
 }
 
 /// The `/tile art` commands to copy that fill in each cell's missing pictures: upload a file, or
@@ -234,21 +233,7 @@ pub fn fix_commands(
             }
         })
         .collect();
-    cut_lines(&lines, max_lines)
-}
-
-/// Joins lines, keeping at most `max_lines` and counting the rest.
-fn cut_lines(lines: &[String], max_lines: usize) -> String {
-    let mut text = lines
-        .iter()
-        .take(max_lines)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n");
-    if lines.len() > max_lines {
-        text.push_str(&format!("\n…and {} more", lines.len() - max_lines));
-    }
-    text
+    capped_list(&lines, max_lines)
 }
 
 /// Draws a board picture as an attachment, or returns `None` when it cannot be drawn so the
@@ -323,10 +308,7 @@ pub async fn bingo_theme(ctx: Context<'_>, bingo: &Bingo) -> Theme {
     let Some(row) = row else {
         return Theme::classic();
     };
-    match parse_settings(&row.settings)
-        .map_err(|error| vec![error])
-        .and_then(|settings| resolve(&settings))
-    {
+    match resolve_stored(&row.settings) {
         Ok(theme) => theme,
         Err(problems) => {
             tracing::warn!(theme = row.id, ?problems, "a stored theme no longer reads");
@@ -343,6 +325,18 @@ pub fn theme_images(theme: &Theme) -> Vec<String> {
         .chain(theme.logo.iter().map(|(name, _)| name))
         .cloned()
         .collect()
+}
+
+/// Every uploaded image name a picture needs: the tiles' images, then the theme's background and
+/// logo unless a tile already uses that exact name.
+fn upload_names(view: &BoardView, theme: &Theme) -> Vec<String> {
+    let mut names = image_names(view);
+    for name in theme_images(theme) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// Reads uploaded images by name from the bingo's server. Returns them keyed by the names as
@@ -427,26 +421,7 @@ async fn draw_in(
         hide_dates(view, bingo)
     };
     let tile_images = image_names(&view);
-    let mut names = tile_images.clone();
-    for name in theme_images(&theme) {
-        if !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
-            names.push(name);
-        }
-    }
-    let (mut uploads, absent) = load_uploads(ctx, bingo, names).await;
-    for name in theme_images(&theme) {
-        let piece = ArtPiece::Image(name.clone());
-        if uploads.contains_key(&piece) {
-            continue;
-        }
-        let found = uploads
-            .iter()
-            .find(|(known, _)| known.name().eq_ignore_ascii_case(&name))
-            .map(|(_, image)| image.clone());
-        if let Some(image) = found {
-            uploads.insert(piece, image);
-        }
-    }
+    let (uploads, absent) = load_uploads(ctx, bingo, upload_names(&view, &theme)).await;
     let missing = absent
         .into_iter()
         .filter(|name| tile_images.contains(name))
@@ -581,6 +556,16 @@ mod tests {
             ],
             images: vec!["Frozen".to_string()],
         }
+    }
+
+    #[test]
+    fn a_picture_loads_tile_images_then_the_themes_own() {
+        let view = view_with(vec![(0, 0, vec![ArtPiece::Image("Crest".to_string())])]);
+        let mut theme = Theme::classic();
+        theme.background_image = Some("Sea".to_string());
+        theme.logo = Some(("Crest".to_string(), crate::render::theme::LogoPosition::Top));
+
+        assert_eq!(upload_names(&view, &theme), ["Crest", "Sea"]);
     }
 
     #[test]

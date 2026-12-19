@@ -4,8 +4,9 @@ use serenity::{
 };
 
 use crate::commands::common::{
-    autocomplete_bingo_name, find_active_participant_or_reply, find_bingo_or_reply,
-    find_participant_or_reply, guild_id_of, plural, reply_private, suggestions,
+    AUTOCOMPLETE_LIMIT, autocomplete_bingo_name, bounded_list, find_active_participant_or_reply,
+    find_bingo_or_reply, find_participant_or_reply, guild_id_of, plural, reply_private,
+    suggestions,
 };
 use crate::commands::help::group_help;
 use crate::commands::pagination::{PageView, page_count, paged_reply};
@@ -17,7 +18,6 @@ use crate::state::{Context, Error};
 
 const MAX_NAME_CHARS: usize = 100;
 const TEAMS_PER_PAGE: i64 = 5;
-const AUTOCOMPLETE_LIMIT: i64 = 25;
 const MAX_MEMBER_TEXT_CHARS: usize = 700;
 
 /// Manage the teams of a bingo.
@@ -205,22 +205,10 @@ fn team_block(team: &Team, members: &[&TeamMember]) -> String {
         plural(members.len() as i64, "member")
     );
 
-    let mut shown = 0;
-    let mut used = 0;
-    let mut lines = String::new();
-    for member in members {
-        let line = member_line(member);
-        if used + line.chars().count() + 1 > MAX_MEMBER_TEXT_CHARS {
-            break;
-        }
-        used += line.chars().count() + 1;
-        lines.push('\n');
-        lines.push_str(&line);
-        shown += 1;
-    }
-    text.push_str(&lines);
-    if shown < members.len() {
-        text.push_str(&format!("\n…and {} more", members.len() - shown));
+    let lines: Vec<String> = members.iter().map(|member| member_line(member)).collect();
+    if !lines.is_empty() {
+        text.push('\n');
+        text.push_str(&bounded_list(&lines, MAX_MEMBER_TEXT_CHARS));
     }
     text
 }

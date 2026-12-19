@@ -89,6 +89,14 @@ pub struct Tile {
     pub art: Option<Vec<ArtPiece>>,
 }
 
+impl Tile {
+    /// What the tile is called wherever it is shown: its label, or else the name of its item or
+    /// set.
+    pub fn name(&self) -> &str {
+        self.label.as_deref().unwrap_or(self.target.name())
+    }
+}
+
 impl NewTile {
     /// Whether the stored tile already has exactly these values. Art left as `None` matches any
     /// stored art, because placing the tile would keep it.

@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use crate::commands::common::{autocomplete_item_name, autocomplete_set_name, reply_private};
+use crate::commands::common::{
+    autocomplete_item_name, autocomplete_set_name, bounded_list, reply_private,
+};
 use crate::db::item_sets::{self, CreateOutcome};
 use crate::db::items::{self, Item};
 use crate::state::{Context, Error};
@@ -45,21 +47,6 @@ fn add_unique(chosen: &mut Vec<Item>, found: impl IntoIterator<Item = Item>) {
             chosen.push(item);
         }
     }
-}
-
-/// Joins lines into a list for a reply, cutting it short with a count of the rest so the message
-/// stays under Discord's limit.
-fn bounded_list(lines: &[String], budget: usize) -> String {
-    let mut text = String::new();
-    for (shown, line) in lines.iter().enumerate() {
-        if text.chars().count() + line.chars().count() + 1 > budget {
-            text.push_str(&format!("…and {} more", lines.len() - shown));
-            return text;
-        }
-        text.push_str(line);
-        text.push('\n');
-    }
-    text.trim_end().to_string()
 }
 
 /// The reply when some drop names match no stored item, so nothing was saved.

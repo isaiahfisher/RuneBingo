@@ -263,6 +263,14 @@ pub fn parse_settings(text: &str) -> Result<ThemeSettings, String> {
         .map_err(|error| format!("The theme JSON could not be read: {error}."))
 }
 
+/// Builds the look of a theme from its stored JSON, as [`resolve`] does from settings. A JSON
+/// error becomes the only problem listed.
+pub fn resolve_stored(json: &str) -> Result<Theme, Vec<String>> {
+    parse_settings(json)
+        .map_err(|error| vec![error])
+        .and_then(|settings| resolve(&settings))
+}
+
 /// Writes theme settings as the JSON stored and exported.
 pub fn settings_json(settings: &ThemeSettings, pretty: bool) -> String {
     let written = if pretty {

@@ -16,15 +16,14 @@ use crate::commands::board::import::Source;
 use crate::commands::board::picture::{board_picture, file_name};
 use crate::commands::board::status::status;
 use crate::commands::common::{
-    autocomplete_bingo_name, find_bingo_or_reply, plural, reply_private,
+    MAX_EMBED_DESCRIPTION, autocomplete_bingo_name, bounded_list, find_bingo_or_reply, plural,
+    reply_private,
 };
 use crate::commands::help::group_help;
 use crate::commands::tile::messages::tile_line;
 use crate::db::catalog;
 use crate::db::tiles::{self, Tile};
 use crate::state::{Context, Error};
-
-const MAX_DESCRIPTION_CHARS: usize = 4000;
 
 /// Build, edit, show and export the board of a bingo, and see how a team is doing on it.
 ///
@@ -46,11 +45,7 @@ fn cell_texts(rows: usize, columns: usize, tiles: &[Tile]) -> Vec<Option<String>
     for tile in tiles {
         let index = tile.row as usize * columns + tile.column as usize;
         if let Some(cell) = cells.get_mut(index) {
-            *cell = Some(
-                tile.label
-                    .clone()
-                    .unwrap_or_else(|| tile.target.name().to_string()),
-            );
+            *cell = Some(tile.name().to_string());
         }
     }
     cells
@@ -61,24 +56,14 @@ fn cell_texts(rows: usize, columns: usize, tiles: &[Tile]) -> Vec<Option<String>
 /// The lines are cut off with a count of the ones left out so the text stays under Discord's
 /// embed limit.
 pub(crate) fn board_text(rows: usize, columns: usize, tiles: &[Tile]) -> String {
-    let mut text = render_grid(rows, columns, &cell_texts(rows, columns, tiles))
+    let grid = render_grid(rows, columns, &cell_texts(rows, columns, tiles))
         .map(|grid| format!("{grid}\n"))
         .unwrap_or_default();
-
-    let mut shown = 0;
-    for tile in tiles {
-        let line = tile_line(tile);
-        if text.chars().count() + line.chars().count() + 1 > MAX_DESCRIPTION_CHARS {
-            break;
-        }
-        text.push_str(&line);
-        text.push('\n');
-        shown += 1;
-    }
-    if shown < tiles.len() {
-        text.push_str(&format!("…and {} more", tiles.len() - shown));
-    }
-    text.trim_end().to_string()
+    let lines: Vec<String> = tiles.iter().map(tile_line).collect();
+    let budget = MAX_EMBED_DESCRIPTION.saturating_sub(grid.chars().count());
+    format!("{grid}{}", bounded_list(&lines, budget))
+        .trim_end()
+        .to_string()
 }
 
 /// Builds a bingo's board, in a private editor one cell at a time or all at once from JSON.
@@ -312,7 +297,7 @@ mod tests {
 
         let text = board_text(10, 20, &tiles);
 
-        assert!(text.chars().count() <= MAX_DESCRIPTION_CHARS + 20);
+        assert!(text.chars().count() <= MAX_EMBED_DESCRIPTION + 20);
         assert!(text.contains("…and "));
     }
 }

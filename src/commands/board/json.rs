@@ -1,9 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::assets::clean_name;
-use crate::commands::tile::input::{
-    cell_of, check_tile_values, clean_detail, new_tile_for, parse_cell,
-};
+use crate::commands::common::capped_list;
+use crate::commands::tile::input::{board_cell, check_tile_values, clean_detail, new_tile_for};
 use crate::commands::tile::messages::cell_label;
 use crate::db::catalog::Catalog;
 use crate::db::count_mode::CountMode;
@@ -202,10 +201,7 @@ fn plan_tile(
     columns: i32,
     catalog: &Catalog,
 ) -> Result<PlannedTile, String> {
-    let (row, column) = parse_cell(&spec.cell).ok_or_else(|| {
-        "`cell` must name a row and a column, such as `R2 C3` or `2,3`.".to_string()
-    })?;
-    let cell = cell_of(row, column, rows, columns)?;
+    let cell = board_cell(&spec.cell, rows, columns)?;
     let target = match (&spec.item, &spec.set) {
         (Some(item), None) => find_item(catalog, item)?,
         (None, Some(set)) => find_set(catalog, set)?,
@@ -352,15 +348,12 @@ pub fn problems_text(problems: &[String]) -> String {
             format!("these {} problems", problems.len())
         }
     );
-    for problem in problems.iter().take(MAX_PROBLEMS_SHOWN) {
-        text.push_str(&format!("\n• {problem}"));
-    }
-    if problems.len() > MAX_PROBLEMS_SHOWN {
-        text.push_str(&format!(
-            "\n…and {} more",
-            problems.len() - MAX_PROBLEMS_SHOWN
-        ));
-    }
+    let bullets: Vec<String> = problems
+        .iter()
+        .map(|problem| format!("• {problem}"))
+        .collect();
+    text.push('\n');
+    text.push_str(&capped_list(&bullets, MAX_PROBLEMS_SHOWN));
     text
 }
 
@@ -498,7 +491,7 @@ mod tests {
 
         assert_eq!(found.len(), 8, "{found:#?}");
         assert!(found[0].starts_with("Tile 1 (`R4 C1`): The board has 3 rows"));
-        assert!(found[1].starts_with("Tile 2 (`nowhere`): `cell` must"));
+        assert!(found[1].starts_with("Tile 2 (`nowhere`): **nowhere** is not a cell"));
         assert!(found[2].contains("not both"));
         assert!(found[3].contains("give an `item` or a `set`"));
         assert!(found[4].contains("only for sets"));
