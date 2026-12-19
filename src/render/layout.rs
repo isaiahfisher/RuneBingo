@@ -26,6 +26,10 @@ const LOGO_MAX_SCALE: f32 = 2.0;
 /// Art outside this range, such as a thin banner, is cropped instead.
 const EXTEND_RATIOS: std::ops::RangeInclusive<f32> = 0.4..=3.0;
 
+/// The most a cell is stretched beyond square to fill a background, so tiles never become
+/// slivers.
+const MAX_STRETCH: f32 = 1.8;
+
 /// The native size assumed for an icon that is not available yet.
 const MISSING_ICON: (f32, f32) = (32.0, 32.0);
 
@@ -112,8 +116,74 @@ pub fn layout(
     }
 
     let cell = (theme.grid_width / view.columns as f32).clamp(theme.min_cell, theme.max_cell);
-    let grid_width = cell * view.columns as f32 + theme.gap * (view.columns - 1) as f32;
-    let grid_height = cell * view.rows as f32 + theme.gap * (view.rows - 1) as f32;
+    let square = arrange_board(view, theme, measure, icon_sizes, cell, cell);
+    let background_image = theme
+        .background_image
+        .as_ref()
+        .map(|name| ArtPiece::Image(name.clone()))
+        .filter(|piece| icon_sizes.contains_key(piece));
+    let mut scene = match background_image.as_ref() {
+        Some(piece) if theme.background_fit == BackgroundFit::Extend => {
+            let (art_width, art_height) = icon_sizes[piece];
+            let ratio = art_width / art_height.max(1.0);
+            let (cell_width, cell_height) = stretched_cell(
+                (square.width as f32, square.height as f32),
+                (view.columns, view.rows),
+                cell,
+                ratio,
+            );
+            let mut scene = if (cell_width, cell_height) == (cell, cell) {
+                square
+            } else {
+                arrange_board(view, theme, measure, icon_sizes, cell_width, cell_height)
+            };
+            let (width, height) = (scene.width as f32, scene.height as f32);
+            let (canvas_width, canvas_height) = extended(width, height, ratio);
+            let dx = ((canvas_width - width) / 2.0).round();
+            let dy = ((canvas_height - height) / 2.0).round();
+            for shape in &mut scene.shapes {
+                shift(shape, dx, dy);
+            }
+            scene.width = canvas_width as u32;
+            scene.height = canvas_height as u32;
+            scene
+        }
+        _ => square,
+    };
+    scene.background_image = background_image;
+    Ok(scene)
+}
+
+/// The cell size that makes a board fill a background of shape `ratio` (width over height): the
+/// square `cell` widened when the art is wider than the square-celled board, or heightened when
+/// it is taller, by at most [`MAX_STRETCH`] so cells keep a sensible shape. `board` is the
+/// square-celled picture's size and `grid` its columns and rows.
+fn stretched_cell(board: (f32, f32), grid: (usize, usize), cell: f32, ratio: f32) -> (f32, f32) {
+    let (width, height) = board;
+    let (columns, rows) = grid;
+    if !EXTEND_RATIOS.contains(&ratio) {
+        return (cell, cell);
+    }
+    if width / height < ratio {
+        let grown = cell + (height * ratio - width) / columns as f32;
+        (grown.min(cell * MAX_STRETCH).floor(), cell)
+    } else {
+        let grown = cell + (width / ratio - height) / rows as f32;
+        (cell, grown.min(cell * MAX_STRETCH).floor())
+    }
+}
+
+/// Lays out the board with cells of the given size, on a canvas that just holds it.
+fn arrange_board(
+    view: &BoardView,
+    theme: &Theme,
+    measure: &dyn Measure,
+    icon_sizes: &HashMap<ArtPiece, (f32, f32)>,
+    cell_width: f32,
+    cell_height: f32,
+) -> Scene {
+    let grid_width = cell_width * view.columns as f32 + theme.gap * (view.columns - 1) as f32;
+    let grid_height = cell_height * view.rows as f32 + theme.gap * (view.rows - 1) as f32;
     let width = (theme.margin * 2.0 + theme.header_gutter + grid_width).ceil();
 
     let mut shapes = Vec::new();
@@ -173,10 +243,10 @@ pub fn layout(
     let grid_x = theme.margin + theme.header_gutter;
     let grid_y = top + theme.header_gutter;
     let cell_rect = |row: usize, column: usize| Rect {
-        x: grid_x + (cell + theme.gap) * column as f32,
-        y: grid_y + (cell + theme.gap) * row as f32,
-        width: cell,
-        height: cell,
+        x: grid_x + (cell_width + theme.gap) * column as f32,
+        y: grid_y + (cell_height + theme.gap) * row as f32,
+        width: cell_width,
+        height: cell_height,
     };
 
     let header_size = theme.header.sizes.max;
@@ -268,31 +338,14 @@ pub fn layout(
     }
 
     let height = (bottom + theme.margin).ceil();
-    let background_image = theme
-        .background_image
-        .as_ref()
-        .map(|name| ArtPiece::Image(name.clone()))
-        .filter(|piece| icon_sizes.contains_key(piece));
-    let (canvas_width, canvas_height) = match background_image.as_ref() {
-        Some(piece) if theme.background_fit == BackgroundFit::Extend => {
-            let (art_width, art_height) = icon_sizes[piece];
-            extended(width, height, art_width / art_height.max(1.0))
-        }
-        _ => (width, height),
-    };
-    let dx = ((canvas_width - width) / 2.0).round();
-    let dy = ((canvas_height - height) / 2.0).round();
-    for shape in &mut shapes {
-        shift(shape, dx, dy);
-    }
-    Ok(Scene {
-        width: canvas_width as u32,
-        height: canvas_height as u32,
+    Scene {
+        width: width as u32,
+        height: height as u32,
         background: theme.background.clone(),
-        background_image,
+        background_image: None,
         backdrop: theme.backdrop,
         shapes,
-    })
+    }
 }
 
 /// Lays out the inside of one filled cell: title and detail line at the top, badge at the bottom
@@ -806,11 +859,28 @@ pub mod tests {
         assert_eq!(wide.height, plain.height);
         let ratio = wide.width as f32 / wide.height as f32;
         assert!((ratio - 1200.0 / 627.0).abs() < 0.01, "{ratio}");
-        let offset = (wide.width - plain.width) as f32 / 2.0;
-        assert_eq!(boxes(&wide)[0].0.x, boxes(&plain)[0].0.x + offset.round());
+        let (wide_cell, plain_cell) = (boxes(&wide)[0].0, boxes(&plain)[0].0);
+        assert!(wide_cell.width > plain_cell.width * 1.3, "{wide_cell:?}");
+        assert_eq!(wide_cell.height, plain_cell.height);
         assert_eq!((cropped.width, cropped.height), (plain.width, plain.height));
         assert_eq!(extended(100.0, 100.0, 10.0), (100.0, 100.0));
         assert_eq!(extended(100.0, 100.0, 0.5), (100.0, 200.0));
+        assert_eq!(
+            stretched_cell((500.0, 500.0), (2, 2), 200.0, 1.0),
+            (200.0, 200.0)
+        );
+        assert_eq!(
+            stretched_cell((500.0, 500.0), (2, 2), 200.0, 1.4),
+            (300.0, 200.0)
+        );
+        assert_eq!(
+            stretched_cell((500.0, 500.0), (2, 2), 200.0, 3.0),
+            (360.0, 200.0)
+        );
+        assert_eq!(
+            stretched_cell((500.0, 500.0), (2, 2), 200.0, 0.5),
+            (200.0, 360.0)
+        );
     }
 
     #[test]
