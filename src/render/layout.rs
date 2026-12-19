@@ -4,7 +4,7 @@ use crate::db::tile_art::ArtPiece;
 use crate::render::fonts::Face;
 use crate::render::icon_layout::arrange;
 use crate::render::text::{FittedText, Measure, fit};
-use crate::render::theme::{BoxStyle, TextStyle, Theme};
+use crate::render::theme::{Backdrop, BoxStyle, LogoPosition, TextStyle, Theme};
 use crate::render::view::{BoardView, CellState, CellView};
 
 /// The most rows or columns drawn as a picture. Larger boards are shown as text.
@@ -18,6 +18,9 @@ const LINE_HEIGHT: f32 = 1.2;
 
 /// The height of the progress bar along the bottom of an open cell.
 const PROGRESS_BAR: f32 = 6.0;
+
+/// The most a logo is enlarged, so a small upload does not turn to mush.
+const LOGO_MAX_SCALE: f32 = 2.0;
 
 /// The native size assumed for an icon that is not available yet.
 const MISSING_ICON: (f32, f32) = (32.0, 32.0);
@@ -63,12 +66,15 @@ pub enum Shape {
     },
 }
 
-/// A board picture laid out: its size, background colour and every shape to draw.
+/// A board picture laid out: its size, background colour, the image covering the background if
+/// any, the texture over it, and every shape to draw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub width: u32,
     pub height: u32,
     pub background: String,
+    pub background_image: Option<ArtPiece>,
+    pub backdrop: Backdrop,
     pub shapes: Vec<Shape>,
 }
 
@@ -80,11 +86,13 @@ pub enum LayoutError {
 }
 
 /// Lays out a board picture: the title and dates across the top, row and column headers that
-/// match the cells admins type (`R2 C3`), and one cell per position with its title, icons and
-/// count badge.
+/// match the cells admins type (`R2 C3`), one cell per position with its title, icons and count
+/// badge, and the theme's logo and footer.
 ///
-/// `icon_sizes` gives the native size of each picture that is available. One that is not gets a
-/// placeholder, so the board still reads while icons are fetched or after an image is deleted.
+/// `icon_sizes` gives the native size of each picture that is available, including the theme's
+/// background and logo. A tile picture that is not available gets a placeholder, so the board
+/// still reads while icons are fetched or after an image is deleted; a missing background or logo
+/// is left out.
 pub fn layout(
     view: &BoardView,
     theme: &Theme,
@@ -104,14 +112,56 @@ pub fn layout(
     let width = (theme.margin * 2.0 + theme.header_gutter + grid_width).ceil();
 
     let mut shapes = Vec::new();
+    let logo = theme.logo.as_ref().and_then(|(name, position)| {
+        let piece = ArtPiece::Image(name.clone());
+        let (native_width, native_height) = *icon_sizes.get(&piece)?;
+        let scale = (theme.logo_max_width / native_width.max(1.0))
+            .min(theme.logo_max_height / native_height.max(1.0))
+            .min(LOGO_MAX_SCALE);
+        Some((
+            piece,
+            *position,
+            native_width * scale,
+            native_height * scale,
+        ))
+    });
+
     let mut top = theme.margin;
-    let text_width = width - theme.margin * 2.0;
+    let mut text_width = width - theme.margin * 2.0;
+    if let Some((piece, position, logo_width, logo_height)) = &logo {
+        let x = match position {
+            LogoPosition::TopLeft => Some(theme.margin),
+            LogoPosition::TopRight => Some(width - theme.margin - logo_width),
+            LogoPosition::Top => Some((width - logo_width) / 2.0),
+            LogoPosition::BottomLeft | LogoPosition::BottomRight => None,
+        };
+        if let Some(x) = x {
+            shapes.push(logo_shape(
+                piece,
+                x,
+                theme.margin,
+                *logo_width,
+                *logo_height,
+            ));
+        }
+        match position {
+            LogoPosition::TopLeft | LogoPosition::TopRight => {
+                text_width -= (logo_width + theme.gap) * 2.0;
+            }
+            LogoPosition::Top => top += logo_height + theme.gap,
+            LogoPosition::BottomLeft | LogoPosition::BottomRight => {}
+        }
+    }
+    let text_width = text_width.max(theme.min_cell);
     let title = fit_style(measure, &view.title, &theme.title, text_width);
     top = push_lines(&mut shapes, &title, &theme.title, width / 2.0, top);
     for subtitle in &view.subtitles {
         top += theme.subtitle.sizes.max * 0.3;
         let fitted = fit_style(measure, subtitle, &theme.subtitle, text_width);
         top = push_lines(&mut shapes, &fitted, &theme.subtitle, width / 2.0, top);
+    }
+    if let Some((_, LogoPosition::TopLeft | LogoPosition::TopRight, _, logo_height)) = &logo {
+        top = top.max(theme.margin + logo_height);
     }
     top += theme.margin * 0.6;
 
@@ -170,11 +220,60 @@ pub fn layout(
         }
     }
 
-    let height = (grid_y + grid_height + theme.margin).ceil();
+    let mut bottom = grid_y + grid_height;
+    let bottom_logo = logo.as_ref().filter(|(_, position, _, _)| {
+        matches!(
+            position,
+            LogoPosition::BottomLeft | LogoPosition::BottomRight
+        )
+    });
+    if theme.footer.is_some() || bottom_logo.is_some() {
+        let footer_top = bottom + theme.margin * 0.6;
+        let mut footer_width = width - theme.margin * 2.0;
+        let mut row_height: f32 = 0.0;
+        if let Some((piece, position, logo_width, logo_height)) = bottom_logo {
+            let x = if *position == LogoPosition::BottomLeft {
+                theme.margin
+            } else {
+                width - theme.margin - logo_width
+            };
+            shapes.push(logo_shape(piece, x, footer_top, *logo_width, *logo_height));
+            footer_width -= (logo_width + theme.gap) * 2.0;
+            row_height = *logo_height;
+        }
+        if let Some(footer) = &theme.footer {
+            let fitted = fit_style(
+                measure,
+                footer,
+                &theme.footer_text,
+                footer_width.max(theme.min_cell),
+            );
+            let text_height = fitted.size * LINE_HEIGHT * fitted.lines.len() as f32;
+            let text_top = footer_top + (row_height - text_height).max(0.0) / 2.0;
+            push_lines(
+                &mut shapes,
+                &fitted,
+                &theme.footer_text,
+                width / 2.0,
+                text_top,
+            );
+            row_height = row_height.max(text_height);
+        }
+        bottom = footer_top + row_height;
+    }
+
+    let height = (bottom + theme.margin).ceil();
+    let background_image = theme
+        .background_image
+        .as_ref()
+        .map(|name| ArtPiece::Image(name.clone()))
+        .filter(|piece| icon_sizes.contains_key(piece));
     Ok(Scene {
         width: width as u32,
         height: height as u32,
         background: theme.background.clone(),
+        background_image,
+        backdrop: theme.backdrop,
         shapes,
     })
 }
@@ -312,6 +411,20 @@ fn fit_style(measure: &dyn Measure, text: &str, style: &TextStyle, width: f32) -
         style.max_lines,
         style.sizes,
     )
+}
+
+/// A logo drawn smoothly at a position and size, rounded to whole pixels.
+fn logo_shape(piece: &ArtPiece, x: f32, y: f32, width: f32, height: f32) -> Shape {
+    Shape::Icon {
+        art: piece.clone(),
+        rect: Rect {
+            x: x.round(),
+            y: y.round(),
+            width: width.round(),
+            height: height.round(),
+        },
+        smooth: true,
+    }
 }
 
 fn text_shape(text: &str, style: &TextStyle, size: f32, x: f32, y: f32) -> Shape {
@@ -573,6 +686,93 @@ pub mod tests {
         assert!(drawn[0].1);
         assert!(drawn[0].2 < 300.0);
         assert!(texts(&scene).contains(&"Hard mode only".to_string()));
+    }
+
+    #[test]
+    fn a_theme_draws_its_logo_footer_and_background_when_the_images_exist() {
+        let mut theme = Theme::classic();
+        theme.logo = Some(("Crest".to_string(), LogoPosition::TopLeft));
+        theme.footer = Some("Hosted by Black Sails".to_string());
+        theme.background_image = Some("Sea".to_string());
+        let plain = layout(
+            &view(3, 3, Vec::new()),
+            &Theme::classic(),
+            &FixedWidth,
+            &HashMap::new(),
+        )
+        .unwrap();
+        let sizes = HashMap::from([
+            (ArtPiece::Image("Crest".to_string()), (600.0, 600.0)),
+            (ArtPiece::Image("Sea".to_string()), (1920.0, 1080.0)),
+        ]);
+
+        let scene = layout(&view(3, 3, Vec::new()), &theme, &FixedWidth, &sizes).unwrap();
+        let without_images = layout(
+            &view(3, 3, Vec::new()),
+            &theme,
+            &FixedWidth,
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        let logo = scene.shapes.iter().find_map(|shape| match shape {
+            Shape::Icon { art, rect, smooth } if art.name() == "Crest" => Some((*rect, *smooth)),
+            _ => None,
+        });
+        let (rect, smooth) = logo.unwrap();
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (48.0, 48.0, 150.0, 150.0)
+        );
+        assert!(smooth);
+        assert_eq!(
+            scene.background_image,
+            Some(ArtPiece::Image("Sea".to_string()))
+        );
+        assert!(texts(&scene).contains(&"Hosted by Black Sails".to_string()));
+        assert!(scene.height > plain.height);
+        assert_eq!(without_images.background_image, None);
+        assert!(
+            !without_images
+                .shapes
+                .iter()
+                .any(|shape| matches!(shape, Shape::Icon { .. }))
+        );
+    }
+
+    #[test]
+    fn every_logo_position_stays_inside_the_canvas() {
+        let sizes = HashMap::from([(ArtPiece::Image("Crest".to_string()), (400.0, 200.0))]);
+        for position in [
+            LogoPosition::TopLeft,
+            LogoPosition::TopRight,
+            LogoPosition::Top,
+            LogoPosition::BottomLeft,
+            LogoPosition::BottomRight,
+        ] {
+            let mut theme = Theme::classic();
+            theme.logo = Some(("Crest".to_string(), position));
+            let scene = layout(&view(3, 3, Vec::new()), &theme, &FixedWidth, &sizes).unwrap();
+            let rect = scene
+                .shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Icon { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(rect.x >= 0.0 && rect.y >= 0.0, "{position:?}");
+            assert!(rect.x + rect.width <= scene.width as f32, "{position:?}");
+            assert!(rect.y + rect.height <= scene.height as f32, "{position:?}");
+            let cells = boxes(&scene);
+            for (cell, _) in cells {
+                let apart = rect.x + rect.width <= cell.x
+                    || cell.x + cell.width <= rect.x
+                    || rect.y + rect.height <= cell.y
+                    || cell.y + cell.height <= rect.y;
+                assert!(apart, "{position:?} logo overlaps a cell");
+            }
+        }
     }
 
     #[test]

@@ -7,27 +7,47 @@ use crate::render::text::Measure;
 const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
 const INTER_BOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-Bold.ttf");
 const ANTON: &[u8] = include_bytes!("../../assets/fonts/Anton-Regular.ttf");
+const CINZEL: &[u8] = include_bytes!("../../assets/fonts/Cinzel.ttf");
+const PIRATA_ONE: &[u8] = include_bytes!("../../assets/fonts/PirataOne-Regular.ttf");
+const PLAYFAIR_ITALIC: &[u8] = include_bytes!("../../assets/fonts/PlayfairDisplay-Italic.ttf");
 
 /// The width assumed for a character the font has no glyph for, as a share of the font size.
 const MISSING_GLYPH_WIDTH: f32 = 0.5;
 
 /// A typeface embedded in the bot. Pictures only ever use these, never fonts installed on the
 /// machine, so a board looks the same wherever the bot runs.
+///
+/// `Regular` and `Bold` are Inter, `Display` is Anton, `Serif` is Cinzel, `Pirate` is Pirata
+/// One and `Italic` is Playfair Display Italic. Cinzel and Playfair are variable fonts used at
+/// their default (regular) weight, which is the weight both measuring and drawing use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Face {
     Regular,
     Bold,
     Display,
+    Serif,
+    Pirate,
+    Italic,
 }
 
 impl Face {
-    const ALL: [Face; 3] = [Face::Regular, Face::Bold, Face::Display];
+    const ALL: [Face; 6] = [
+        Face::Regular,
+        Face::Bold,
+        Face::Display,
+        Face::Serif,
+        Face::Pirate,
+        Face::Italic,
+    ];
 
     /// The family name written into the SVG.
     pub fn family(self) -> &'static str {
         match self {
             Face::Regular | Face::Bold => "Inter",
             Face::Display => "Anton",
+            Face::Serif => "Cinzel",
+            Face::Pirate => "Pirata One",
+            Face::Italic => "Playfair Display",
         }
     }
 
@@ -35,7 +55,7 @@ impl Face {
     pub fn weight(self) -> u16 {
         match self {
             Face::Bold => 700,
-            Face::Regular | Face::Display => 400,
+            Face::Regular | Face::Display | Face::Serif | Face::Pirate | Face::Italic => 400,
         }
     }
 
@@ -44,6 +64,9 @@ impl Face {
             Face::Regular => INTER_REGULAR,
             Face::Bold => INTER_BOLD,
             Face::Display => ANTON,
+            Face::Serif => CINZEL,
+            Face::Pirate => PIRATA_ONE,
+            Face::Italic => PLAYFAIR_ITALIC,
         }
     }
 
@@ -62,13 +85,18 @@ impl Face {
 pub struct Fonts;
 
 impl Fonts {
-    /// The face usvg asked for: Anton by name, otherwise Inter, bold from weight 600.
+    /// The face usvg asked for: a display face by its family name, otherwise Inter, bold from
+    /// weight 600.
     fn face_for(font: &Font) -> Face {
-        let wants_display = font.families().iter().any(|family| {
-            matches!(family, FontFamily::Named(name) if name.eq_ignore_ascii_case(Face::Display.family()))
-        });
-        if wants_display {
-            Face::Display
+        let named = [Face::Display, Face::Serif, Face::Pirate, Face::Italic]
+            .into_iter()
+            .find(|face| {
+                font.families().iter().any(|family| {
+                    matches!(family, FontFamily::Named(name) if name.eq_ignore_ascii_case(face.family()))
+                })
+            });
+        if let Some(face) = named {
+            face
         } else if font.weight() >= 600 {
             Face::Bold
         } else {

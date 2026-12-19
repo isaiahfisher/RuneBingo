@@ -112,6 +112,13 @@ pub fn with_status(mut view: BoardView, summary: String, statuses: &[CellStatus]
     view
 }
 
+/// Takes the bingo's dates out from under the title, for themes that hide them.
+pub fn hide_dates(mut view: BoardView, bingo: &Bingo) -> BoardView {
+    let dates = date_range(bingo.starts_at, bingo.ends_at);
+    view.subtitles.retain(|subtitle| *subtitle != dates);
+    view
+}
+
 /// The cell's title: its label, or else the name of its item or set.
 pub fn cell_title(tile: &Tile) -> String {
     tile.label

@@ -600,6 +600,70 @@ Deletes an uploaded image and its file, freeing its space. **Bingo admin** only,
 | --- | --- |
 | `name` | The image to delete. Suggestions list this server's images. |
 
+### `/theme`
+
+A theme sets how a bingo's board pictures look, in `/board show`, `/board status` and board previews. The bot comes with four, which every server can use: **classic** (the default dark look), **parchment** (aged paper, dark ink and a Cinzel title), **panels** (navy and gold with an italic serif title) and **pirate** (dark wood, a blackletter title and blood-red badges). Admins can make up to 25 of the server's own. `list` and `preview` are open to everyone; the rest are **bingo admin** only. Every reply is private.
+
+#### `/theme list`
+
+Lists the bot's themes and this server's own. Give `bingo` to also see which theme that bingo uses.
+
+#### `/theme use`
+
+Picks the theme a bingo's pictures use. Options: `bingo` and `theme` (suggestions list every theme this server can use). Picking `classic` goes back to the default.
+
+#### `/theme preview`
+
+Draws a bingo's board in a theme without changing the bingo. Options: `bingo` and, optionally, `theme` (default: the theme the bingo uses now).
+
+#### `/theme save`
+
+Makes a theme for this server, or changes one. When changing a theme, what you leave out is kept, unless you give `json` or `json_file`, which start over from that JSON. The quick options then go on top:
+
+| Option | Meaning |
+| --- | --- |
+| `name` | The theme's name, up to 40 characters. It cannot be one of the bot's theme names. |
+| `json`, `json_file` | The theme as JSON (see below). |
+| `base` | A bot theme to start from. |
+| `title_font` | Inter, Anton, Cinzel, Pirata One or Playfair Display (italic). |
+| `background` | An image uploaded with `/theme upload`, drawn over the whole picture behind the board and cropped to fill it. Type `none` to remove it. |
+| `logo` | An uploaded image used as a logo, at most 300×150 pixels. Type `none` to remove it. |
+| `logo_position` | Top left (default), top right, above the title, bottom left or bottom right. |
+| `footer` | A line of up to 120 characters under the board, such as who hosts it. Type `none` to remove it. |
+| `show_dates` | Whether the bingo's dates appear under the title. |
+| `bingo` | A bingo to preview the result on. |
+
+A background or logo this server has no image for is allowed and left out of pictures, with a warning, so a theme can be saved before its images are uploaded. Changing a theme changes every bingo using it.
+
+Theme JSON uses the same fields, every one optional, and refuses fields it does not know:
+
+```json
+{
+  "base": "pirate",
+  "title_font": "cinzel",
+  "background_image": "Black Sails sea",
+  "logo": "Black Sails crest",
+  "logo_position": "top_left",
+  "footer": "Hosted by Black Sails",
+  "show_dates": true,
+  "colors": { "cell": "rgba(20, 14, 8, 0.75)", "badge": "#9E2B22" }
+}
+```
+
+`colors` can set `background`, `title`, `subtitle`, `headers`, `cell`, `cell_border`, `empty_cell`, `cell_text`, `detail`, `badge`, `badge_text`, `done`, `done_border`, `progress` and `footer`, each as `#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(r, g, b)` or `rgba(r, g, b, a)`. See-through cells (`rgba` with an alpha below 1) let a background image show through.
+
+#### `/theme show`
+
+Shows a theme's JSON, to copy and change, and lists every field.
+
+#### `/theme upload`
+
+Uploads an image for themes to use as a background or logo. Options: `file` and an optional `name` (default: the file's name). Images join the same uploads `/tile art` uses, with the same limits, and are listed by `/tile images`.
+
+#### `/theme delete`
+
+Deletes one of this server's themes. Bingos using it go back to classic. Its images stay uploaded.
+
 ### `/itemset list`
 
 Lists the shared item sets, ten to a page, with each set's name and number of items. Anyone can use it, and the reply is private.
@@ -742,7 +806,7 @@ More detail:
 ## Credits
 
 - Item icons are from the [RuneScape Wiki](https://runescape.wiki), fetched at runtime and never stored in this repository. RuneScape and its game art are © Jagex Ltd. This project is not affiliated with or endorsed by Jagex.
-- Board pictures use the [Inter](https://github.com/rsms/inter) and [Anton](https://github.com/googlefonts/AntonFont) fonts, both under the SIL Open Font License 1.1. The licences are in `assets/fonts`.
+- Board pictures use the [Inter](https://github.com/rsms/inter), [Anton](https://github.com/googlefonts/AntonFont), [Cinzel](https://github.com/NDISCOVER/Cinzel), [Pirata One](https://fonts.google.com/specimen/Pirata+One) and [Playfair Display](https://github.com/clauseggers/Playfair-Display) fonts, all under the SIL Open Font License 1.1. The licences are in `assets/fonts`.
 
 ## License
 

@@ -20,6 +20,7 @@ mod remove;
 mod ruleset;
 mod signup;
 mod team;
+mod theme;
 mod tile;
 
 use poise::serenity_prelude as serenity;
@@ -37,6 +38,7 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         itemset::itemset(),
         payment::payment(),
         team::team(),
+        theme::theme(),
         tile::tile(),
     ]
 }

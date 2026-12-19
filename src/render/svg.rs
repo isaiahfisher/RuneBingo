@@ -2,6 +2,7 @@ use std::fmt::Write;
 
 use crate::db::tile_art::ArtPiece;
 use crate::render::layout::{Scene, Shape};
+use crate::render::theme::Backdrop;
 
 /// The prefix of the image references written into the SVG. The rasteriser resolves only these,
 /// so a document can never make it read a file or a URL.
@@ -23,6 +24,27 @@ pub fn escape(text: &str) -> String {
     escaped
 }
 
+/// The parchment texture: blotchy grain from seeded noise tinted brown, then fine fibres. The
+/// seeds are fixed, so the same scene always looks the same.
+const PARCHMENT_FILTERS: &str = concat!(
+    r#"<filter id="grain" x="0" y="0" width="100%" height="100%">"#,
+    r#"<feTurbulence type="fractalNoise" baseFrequency="0.006" numOctaves="4" seed="11"/>"#,
+    r#"<feColorMatrix type="matrix" values="0 0 0 0 0.42 0 0 0 0 0.27 0 0 0 0 0.10 0 0 0 1.6 -0.62"/>"#,
+    r#"</filter>"#,
+    r#"<filter id="fibre" x="0" y="0" width="100%" height="100%">"#,
+    r#"<feTurbulence type="fractalNoise" baseFrequency="0.9 0.05" numOctaves="2" seed="5"/>"#,
+    r#"<feColorMatrix type="matrix" values="0 0 0 0 0.30 0 0 0 0 0.18 0 0 0 0 0.06 0 0 0 1.2 -0.55"/>"#,
+    r#"</filter>"#,
+);
+
+/// Darkened edges, used by both textures.
+const VIGNETTE: &str = concat!(
+    r#"<radialGradient id="vignette" cx="50%" cy="50%" r="72%">"#,
+    r##"<stop offset="55%" stop-color="#000000" stop-opacity="0"/>"##,
+    r##"<stop offset="100%" stop-color="#1A0E04" stop-opacity="0.6"/>"##,
+    r#"</radialGradient>"#,
+);
+
 /// Writes a scene as an SVG document, with every picture referenced as `icon:<n>`.
 ///
 /// Returns the document and the pictures in the order of their numbers. Wiki icons are drawn with
@@ -43,6 +65,38 @@ pub fn to_svg(scene: &Scene) -> (String, Vec<ArtPiece>) {
         scene.height,
         escape(&scene.background)
     );
+    if let Some(piece) = &scene.background_image {
+        icons.push(piece.clone());
+        let _ = write!(
+            out,
+            r#"<image x="0" y="0" width="{}" height="{}" image-rendering="optimizeQuality" preserveAspectRatio="xMidYMid slice" xlink:href="{ICON_HREF}0"/>"#,
+            scene.width, scene.height
+        );
+    }
+    let layers: &[&str] = match scene.backdrop {
+        Backdrop::Plain => &[],
+        Backdrop::Parchment => &[
+            r##"filter="url(#grain)""##,
+            r##"filter="url(#fibre)" opacity="0.5""##,
+            r##"fill="url(#vignette)""##,
+        ],
+        Backdrop::Vignette => &[r##"fill="url(#vignette)""##],
+    };
+    if !layers.is_empty() {
+        out.push_str("<defs>");
+        if scene.backdrop == Backdrop::Parchment {
+            out.push_str(PARCHMENT_FILTERS);
+        }
+        out.push_str(VIGNETTE);
+        out.push_str("</defs>");
+        for layer in layers {
+            let _ = write!(
+                out,
+                r#"<rect width="{}" height="{}" {layer}/>"#,
+                scene.width, scene.height
+            );
+        }
+    }
     for shape in &scene.shapes {
         match shape {
             Shape::Box { rect, style } => {
@@ -117,6 +171,8 @@ mod tests {
             width: 100,
             height: 50,
             background: "#000000".to_string(),
+            background_image: None,
+            backdrop: Backdrop::Plain,
             shapes,
         }
     }
@@ -162,6 +218,26 @@ mod tests {
         assert_eq!(svg.matches("xlink:href=\"icon:0\"").count(), 2);
         assert_eq!(svg.matches("xlink:href=\"icon:1\"").count(), 1);
         assert!(svg.contains("image-rendering=\"optimizeSpeed\""));
+    }
+
+    #[test]
+    fn backdrops_add_their_texture_and_a_background_image_comes_first() {
+        let (plain, _) = to_svg(&scene(Vec::new()));
+        let mut aged = scene(vec![icon("A")]);
+        aged.backdrop = Backdrop::Parchment;
+        aged.background_image = Some(ArtPiece::Image("Sea".to_string()));
+        let (aged_svg, pieces) = to_svg(&aged);
+        let mut dark = scene(Vec::new());
+        dark.backdrop = Backdrop::Vignette;
+        let (dark_svg, _) = to_svg(&dark);
+
+        assert!(!plain.contains("<defs>"));
+        assert!(aged_svg.contains("feTurbulence"));
+        assert!(aged_svg.contains("xMidYMid slice"));
+        assert_eq!(pieces[0], ArtPiece::Image("Sea".to_string()));
+        assert_eq!(pieces[1], ArtPiece::Icon("A".to_string()));
+        assert!(dark_svg.contains("url(#vignette)"));
+        assert!(!dark_svg.contains("feTurbulence"));
     }
 
     #[test]

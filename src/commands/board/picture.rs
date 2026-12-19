@@ -10,10 +10,14 @@ use crate::commands::tile::messages::cell_label;
 use crate::db::assets;
 use crate::db::bingos::Bingo;
 use crate::db::catalog::Catalog;
+use crate::db::themes;
 use crate::db::tile_art::ArtPiece;
 use crate::db::tiles::Tile;
 use crate::render::images::ArtImage;
-use crate::render::view::{BoardView, CellStatus, board_view, image_names, with_status};
+use crate::render::theme::{Theme, parse_settings, resolve};
+use crate::render::view::{
+    BoardView, CellStatus, board_view, hide_dates, image_names, with_status,
+};
 use crate::state::Context;
 
 /// The longest alt text Discord accepts for an attachment.
@@ -292,15 +296,63 @@ pub async fn status_picture(
     draw(ctx, bingo, view, alt).await.0
 }
 
-/// Reads the uploaded images a view uses from the bingo's server. Returns them keyed as the view
-/// spells them, and the names with no image. A file that cannot be read is logged and counts as
+/// Draws a board picture in `theme` instead of the bingo's own, to try a theme before using it.
+pub async fn themed_board_picture(
+    ctx: Context<'_>,
+    bingo: &Bingo,
+    tiles: &[Tile],
+    catalog: &Catalog,
+    theme: Theme,
+) -> Option<CreateAttachment> {
+    let view = board_view(bingo, tiles, catalog);
+    draw_in(ctx, bingo, view, alt_text(bingo, tiles), theme)
+        .await
+        .0
+}
+
+/// The look a bingo's pictures use: its theme, or the classic look when it has none or its
+/// theme's settings no longer read (which is logged).
+pub async fn bingo_theme(ctx: Context<'_>, bingo: &Bingo) -> Theme {
+    let row = match themes::for_bingo(&ctx.data().db, bingo.id).await {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(%error, bingo = bingo.id, "failed to read a bingo's theme");
+            None
+        }
+    };
+    let Some(row) = row else {
+        return Theme::classic();
+    };
+    match parse_settings(&row.settings)
+        .map_err(|error| vec![error])
+        .and_then(|settings| resolve(&settings))
+    {
+        Ok(theme) => theme,
+        Err(problems) => {
+            tracing::warn!(theme = row.id, ?problems, "a stored theme no longer reads");
+            Theme::classic()
+        }
+    }
+}
+
+/// The uploaded image names a theme draws, its background and logo.
+pub fn theme_images(theme: &Theme) -> Vec<String> {
+    theme
+        .background_image
+        .iter()
+        .chain(theme.logo.iter().map(|(name, _)| name))
+        .cloned()
+        .collect()
+}
+
+/// Reads uploaded images by name from the bingo's server. Returns them keyed by the names as
+/// given, and the names with no image. A file that cannot be read is logged and counts as
 /// missing.
 async fn load_uploads(
     ctx: Context<'_>,
     bingo: &Bingo,
-    view: &BoardView,
+    names: Vec<String>,
 ) -> (HashMap<ArtPiece, ArtImage>, Vec<String>) {
-    let names = image_names(view);
     if names.is_empty() {
         return (HashMap::new(), Vec::new());
     }
@@ -347,17 +399,59 @@ async fn load_uploads(
     (images, missing)
 }
 
-/// Renders a view as a PNG attachment named after the bingo, with its uploaded images read from
-/// disk. Returns the attachment, or `None` after logging a failure, and the uploaded image names
-/// that were missing.
+/// Renders a view as a PNG attachment named after the bingo, in the bingo's theme, with its
+/// uploaded images read from disk. Returns the attachment, or `None` after logging a failure,
+/// and the tile image names that were missing. A theme's missing background or logo is only left
+/// out of the picture.
 async fn draw(
     ctx: Context<'_>,
     bingo: &Bingo,
     view: BoardView,
     alt: String,
 ) -> (Option<CreateAttachment>, Vec<String>) {
-    let (uploads, missing) = load_uploads(ctx, bingo, &view).await;
-    let picture = match ctx.data().renderer.render(view, uploads).await {
+    let theme = bingo_theme(ctx, bingo).await;
+    draw_in(ctx, bingo, view, alt, theme).await
+}
+
+/// Renders a view like [`draw`], in the given theme.
+async fn draw_in(
+    ctx: Context<'_>,
+    bingo: &Bingo,
+    view: BoardView,
+    alt: String,
+    theme: Theme,
+) -> (Option<CreateAttachment>, Vec<String>) {
+    let view = if theme.show_dates {
+        view
+    } else {
+        hide_dates(view, bingo)
+    };
+    let tile_images = image_names(&view);
+    let mut names = tile_images.clone();
+    for name in theme_images(&theme) {
+        if !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    let (mut uploads, absent) = load_uploads(ctx, bingo, names).await;
+    for name in theme_images(&theme) {
+        let piece = ArtPiece::Image(name.clone());
+        if uploads.contains_key(&piece) {
+            continue;
+        }
+        let found = uploads
+            .iter()
+            .find(|(known, _)| known.name().eq_ignore_ascii_case(&name))
+            .map(|(_, image)| image.clone());
+        if let Some(image) = found {
+            uploads.insert(piece, image);
+        }
+    }
+    let missing = absent
+        .into_iter()
+        .filter(|name| tile_images.contains(name))
+        .collect();
+    let picture = match ctx.data().renderer.render(view, theme, uploads).await {
         Ok(png) => {
             Some(CreateAttachment::bytes(png, file_name(&bingo.name, "png")).description(alt))
         }

@@ -1,4 +1,4 @@
-mod art;
+pub(crate) mod art;
 pub(crate) mod input;
 pub(crate) mod messages;
 

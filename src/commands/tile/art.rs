@@ -93,7 +93,10 @@ pub fn parse_icons(text: &str) -> Result<Vec<ArtPiece>, String> {
 }
 
 /// Suggests this server's uploaded images whose names contain what has been typed.
-async fn autocomplete_image(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
+pub(crate) async fn autocomplete_image(
+    ctx: Context<'_>,
+    partial: &str,
+) -> CreateAutocompleteResponse {
     let found = async {
         let guild_id = guild_id_of(ctx)?;
         assets::search_image_names(&ctx.data().db, guild_id, partial, SUGGESTION_LIMIT).await
@@ -120,7 +123,7 @@ async fn autocomplete_image(ctx: Context<'_>, partial: &str) -> CreateAutocomple
 /// # Errors
 /// Returns `Ok(Err(message))` for the admin when the upload is refused, and `Err` when storing
 /// fails.
-async fn store_upload(
+pub(crate) async fn store_upload(
     ctx: Context<'_>,
     attachment: &Attachment,
     name: &str,

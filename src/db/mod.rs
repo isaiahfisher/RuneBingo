@@ -13,6 +13,7 @@ pub mod rulesets;
 pub mod scoring;
 pub mod status;
 pub mod teams;
+pub mod themes;
 pub mod tile_art;
 pub mod tiles;
 

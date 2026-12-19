@@ -42,6 +42,9 @@ fn overview(group: &str) -> &'static str {
         "tile" => {
             "Power-user commands for changing one cell of a board without opening the board editor. `/tile set` fills a cell in one go, replacing what was there. `/tile edit` changes only the options you give and keeps the rest. `/tile art` picks the pictures a tile shows: an uploaded image, wiki icons, or the defaults again. `/tile images` lists this server's uploads and `/tile delete_image` removes one. All are for bingo admins."
         }
+        "theme" => {
+            "A theme sets how a bingo's board pictures look. The bot comes with **classic** (the default), **parchment**, **panels** and **pirate**, and admins can make up to 25 of the server's own with `/theme save`: start from one of the bot's themes, pick a title font, add a background image and a logo uploaded with `/theme upload`, a footer line, and change any colour. Try a theme on a board with `/theme preview`, then pick it with `/theme use`. `/theme show` gives a theme's JSON and every field it can set."
+        }
         "team" => {
             "Teams are created per bingo, and players are put on them by admins. Drops count for the team a player is on now, and a player on no team scores for nobody. A bingo can have a team size limit, set when it is created or with `/team size`. Anyone can see the teams with `/team list`."
         }

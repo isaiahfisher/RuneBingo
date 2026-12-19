@@ -72,16 +72,18 @@ impl BoardRenderer {
         }
     }
 
-    /// Draws a board view in the default theme, off the async runtime's threads.
+    /// Draws a board view in a theme, off the async runtime's threads.
     ///
-    /// Wiki icons come from the icon service. `uploads` are the uploaded images the view uses,
-    /// already read by the caller; any image missing from it is drawn as a placeholder.
+    /// Wiki icons come from the icon service. `uploads` are the uploaded images the view and the
+    /// theme use, already read by the caller; a tile image missing from it is drawn as a
+    /// placeholder, and a missing theme background or logo is left out.
     ///
     /// # Errors
     /// Returns an error if the board cannot be drawn as a picture.
     pub async fn render(
         &self,
         view: BoardView,
+        theme: Theme,
         uploads: HashMap<ArtPiece, ArtImage>,
     ) -> Result<Vec<u8>> {
         let mut images = uploads;
@@ -94,7 +96,7 @@ impl BoardRenderer {
             .acquire_owned()
             .await
             .context("the renderer was shut down")?;
-        tokio::task::spawn_blocking(move || render_png(&view, &Theme::classic(), &images))
+        tokio::task::spawn_blocking(move || render_png(&view, &theme, &images))
             .await
             .context("the board renderer stopped unexpectedly")?
     }
