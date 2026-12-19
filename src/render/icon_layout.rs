@@ -23,11 +23,12 @@ pub fn rows_for(count: usize) -> &'static [usize] {
 
 /// Places icons of the given native sizes inside `area`, one rectangle per icon, up to five.
 ///
-/// Every icon of a tile uses the same scale, so they look alike. When icons are smaller than
-/// their slot they are enlarged, at most `max_scale`, by a whole number where that keeps them
-/// near the size that fits, so pixel art stays crisp; when they are larger they are shrunk to fit.
-/// Positions are rounded to whole pixels.
-pub fn arrange(area: Rect, sizes: &[(f32, f32)], max_scale: f32) -> Vec<Rect> {
+/// Every icon of a tile uses the same scale, so they look alike. With `pixel_art`, icons smaller
+/// than their slot are enlarged, at most `max_scale`, by a whole number where that keeps them near
+/// the size that fits, so pixel art stays crisp. Otherwise, as for uploaded art, they are scaled to
+/// fill their slot exactly. Larger pictures are always shrunk to fit. Positions are rounded to
+/// whole pixels.
+pub fn arrange(area: Rect, sizes: &[(f32, f32)], max_scale: f32, pixel_art: bool) -> Vec<Rect> {
     let sizes = &sizes[..sizes.len().min(5)];
     let rows = rows_for(sizes.len());
     let widest_row = rows.iter().copied().max().unwrap_or(1) as f32;
@@ -39,7 +40,11 @@ pub fn arrange(area: Rect, sizes: &[(f32, f32)], max_scale: f32) -> Vec<Rect> {
             (slot_width * SLOT_FILL / width.max(1.0)).min(slot_height * SLOT_FILL / height.max(1.0))
         })
         .fold(f32::INFINITY, f32::min);
-    let scale = scale_for(fit, max_scale);
+    let scale = if pixel_art {
+        scale_for(fit, max_scale)
+    } else {
+        fit
+    };
 
     let mut placed = Vec::with_capacity(sizes.len());
     let mut next = sizes.iter();
@@ -107,7 +112,7 @@ mod tests {
 
     #[test]
     fn a_single_small_icon_is_enlarged_by_a_whole_number_up_to_the_limit() {
-        let placed = arrange(AREA, &[(30.0, 26.0)], 4.0);
+        let placed = arrange(AREA, &[(30.0, 26.0)], 4.0, true);
 
         assert_eq!(placed.len(), 1);
         assert_eq!(placed[0].width, 120.0);
@@ -134,7 +139,7 @@ mod tests {
             (31.0, 25.0),
         ];
         for count in 1..=5 {
-            let placed = arrange(AREA, &sizes[..count], 4.0);
+            let placed = arrange(AREA, &sizes[..count], 4.0, true);
 
             assert_eq!(placed.len(), count);
             for rect in &placed {
@@ -152,7 +157,7 @@ mod tests {
 
     #[test]
     fn three_icons_sit_two_over_one_with_the_last_centred() {
-        let placed = arrange(AREA, &[(30.0, 30.0); 3], 4.0);
+        let placed = arrange(AREA, &[(30.0, 30.0); 3], 4.0, true);
 
         assert_eq!(placed[0].y, placed[1].y);
         assert!(placed[2].y > placed[0].y);
@@ -162,7 +167,7 @@ mod tests {
 
     #[test]
     fn an_icon_larger_than_its_slot_is_shrunk_to_fit() {
-        let placed = arrange(AREA, &[(600.0, 400.0)], 4.0);
+        let placed = arrange(AREA, &[(600.0, 400.0)], 4.0, true);
 
         assert!(placed[0].width < 600.0);
         assert!(inside(&placed[0], &AREA));
@@ -170,6 +175,14 @@ mod tests {
 
     #[test]
     fn more_than_five_icons_show_the_first_five() {
-        assert_eq!(arrange(AREA, &[(30.0, 30.0); 8], 4.0).len(), 5);
+        assert_eq!(arrange(AREA, &[(30.0, 30.0); 8], 4.0, true).len(), 5);
+    }
+
+    #[test]
+    fn uploaded_art_fills_its_slot_without_whole_number_steps() {
+        let placed = arrange(AREA, &[(100.0, 50.0)], 4.0, false);
+
+        assert!((placed[0].width - AREA.width * SLOT_FILL).abs() <= 1.0);
+        assert!((placed[0].height - placed[0].width / 2.0).abs() <= 1.0);
     }
 }

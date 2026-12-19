@@ -42,6 +42,7 @@ pub struct TileEdit<'a> {
     pub item_set: Option<&'a str>,
     pub mode: Option<CountMode>,
     pub label: Option<&'a str>,
+    pub detail: Option<&'a str>,
 }
 
 /// An edit that passed every check that needs no database.
@@ -55,6 +56,7 @@ pub struct EditDraft<'a> {
     required_count: Option<i32>,
     mode: Option<CountMode>,
     label: LabelChange,
+    detail: LabelChange,
 }
 
 impl<'a> TileEdit<'a> {
@@ -68,6 +70,10 @@ impl<'a> TileEdit<'a> {
             None => LabelChange::Keep,
             Some(text) => LabelChange::Set(clean_label(text)?),
         };
+        let detail = match self.detail {
+            None => LabelChange::Keep,
+            Some(text) => LabelChange::Set(clean_detail(text)?),
+        };
         Ok(EditDraft {
             row,
             column,
@@ -78,6 +84,7 @@ impl<'a> TileEdit<'a> {
                 .transpose()?,
             mode: self.mode,
             label,
+            detail,
         })
     }
 }
@@ -119,6 +126,10 @@ impl<'a> EditDraft<'a> {
             LabelChange::Keep => existing.and_then(|tile| tile.label.clone()),
             LabelChange::Set(label) => label,
         };
+        let detail = match self.detail {
+            LabelChange::Keep => existing.and_then(|tile| tile.detail.clone()),
+            LabelChange::Set(detail) => detail,
+        };
         let count_mode = count_mode_for(
             target,
             self.mode,
@@ -135,6 +146,8 @@ impl<'a> EditDraft<'a> {
             count_mode,
             required_count,
             label,
+            detail,
+            art: None,
         })
     }
 }
@@ -267,6 +280,8 @@ pub fn new_tile_for(
         count_mode,
         required_count,
         label,
+        detail: None,
+        art: None,
     })
 }
 
@@ -325,6 +340,13 @@ fn count_mode_for(
 }
 
 /// Trims a tile label and collapses runs of spaces. A blank label means no label.
+/// Cleans a tile's detail line like a label: spaces collapsed, blank meaning none, at most 100
+/// characters.
+pub fn clean_detail(input: &str) -> Result<Option<String>, String> {
+    clean_label(input)
+        .map_err(|_| format!("The detail can be at most {MAX_LABEL_CHARS} characters."))
+}
+
 fn clean_label(input: &str) -> Result<Option<String>, String> {
     let label = input.split_whitespace().collect::<Vec<_>>().join(" ");
     if label.is_empty() {
@@ -366,7 +388,33 @@ mod tests {
             count_mode: mode,
             required_count: 3,
             label: Some("Old".to_string()),
+            detail: None,
+            art: None,
         }
+    }
+
+    #[test]
+    fn an_edit_keeps_the_detail_unless_given_and_blank_removes_it() {
+        let mut existing = stored(item(), CountMode::Total);
+        existing.detail = Some("Hard mode".to_string());
+
+        let kept = edit()
+            .check(5, 5)
+            .unwrap()
+            .into_new_tile(1, Some(&existing), &item())
+            .unwrap();
+        let removed = TileEdit {
+            detail: Some("  "),
+            ..edit()
+        }
+        .check(5, 5)
+        .unwrap()
+        .into_new_tile(1, Some(&existing), &item())
+        .unwrap();
+
+        assert_eq!(kept.detail.as_deref(), Some("Hard mode"));
+        assert_eq!(removed.detail, None);
+        assert!(clean_detail(&"x".repeat(101)).is_err());
     }
 
     fn edit() -> TileEdit<'static> {
@@ -378,6 +426,7 @@ mod tests {
             item_set: None,
             mode: None,
             label: None,
+            detail: None,
         }
     }
 

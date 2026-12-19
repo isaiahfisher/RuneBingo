@@ -223,6 +223,8 @@ mod tests {
                 count_mode: CountMode::Total,
                 required_count: 1,
                 label: None,
+                detail: None,
+                art: None,
             },
             items: Default::default(),
         };

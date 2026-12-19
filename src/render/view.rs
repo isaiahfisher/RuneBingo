@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::db::bingos::Bingo;
 use crate::db::catalog::Catalog;
 use crate::db::count_mode::CountMode;
+use crate::db::tile_art::{ArtPiece, MAX_ART};
 use crate::db::tiles::{Target, Tile};
 use crate::render::dates::date_range;
 
@@ -23,15 +24,16 @@ pub struct BoardView {
     pub cells: Vec<CellView>,
 }
 
-/// One filled cell: its zero-based position, its title, an optional badge, the wiki item names
-/// of the icons to show (repeated where an icon appears more than once), and a team's progress.
+/// One filled cell: its zero-based position, its title and optional detail line, an optional
+/// badge, the pictures to show (repeated where one appears more than once), and a team's progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellView {
     pub row: usize,
     pub column: usize,
     pub title: String,
+    pub detail: Option<String>,
     pub badge: Option<String>,
-    pub art: Vec<String>,
+    pub art: Vec<ArtPiece>,
     pub state: CellState,
 }
 
@@ -52,6 +54,9 @@ pub struct CellStatus {
 }
 
 /// Builds the picture of a bingo's board from its tiles. `catalog` gives the members of item sets.
+///
+/// A tile's chosen art is used when it has some, at most [`MAX_ART`] pieces; otherwise its
+/// default icons.
 pub fn board_view(bingo: &Bingo, tiles: &[Tile], catalog: &Catalog) -> BoardView {
     let item_names: HashMap<i64, &str> = catalog
         .items
@@ -72,8 +77,12 @@ pub fn board_view(bingo: &Bingo, tiles: &[Tile], catalog: &Catalog) -> BoardView
                 row: tile.row as usize,
                 column: tile.column as usize,
                 title: cell_title(tile),
+                detail: tile.detail.clone(),
                 badge: badge(tile),
-                art: default_art(tile, catalog, &item_names),
+                art: match &tile.art {
+                    Some(art) if !art.is_empty() => art.iter().take(MAX_ART).cloned().collect(),
+                    _ => default_art(tile, catalog, &item_names),
+                },
                 state: CellState::Plain,
             })
             .collect(),
@@ -131,7 +140,11 @@ pub fn badge(tile: &Tile) -> Option<String> {
 ///
 /// A single item asked for up to four times shows its icon that many times, and otherwise once.
 /// An item set shows its first few members by name.
-pub fn default_art(tile: &Tile, catalog: &Catalog, item_names: &HashMap<i64, &str>) -> Vec<String> {
+pub fn default_art(
+    tile: &Tile,
+    catalog: &Catalog,
+    item_names: &HashMap<i64, &str>,
+) -> Vec<ArtPiece> {
     match &tile.target {
         Target::Item { name, .. } => {
             let copies = if tile.required_count <= MAX_REPEATED {
@@ -139,7 +152,7 @@ pub fn default_art(tile: &Tile, catalog: &Catalog, item_names: &HashMap<i64, &st
             } else {
                 1
             };
-            vec![name.clone(); copies]
+            vec![ArtPiece::Icon(name.clone()); copies]
         }
         Target::Set { id, .. } => catalog
             .sets
@@ -150,22 +163,44 @@ pub fn default_art(tile: &Tile, catalog: &Catalog, item_names: &HashMap<i64, &st
                     .iter()
                     .filter_map(|item_id| item_names.get(item_id))
                     .take(SET_ART)
-                    .map(|name| name.to_string())
+                    .map(|name| ArtPiece::Icon(name.to_string()))
                     .collect()
             })
             .unwrap_or_default(),
     }
 }
 
-/// Every different icon name a view uses, in the order first seen.
-pub fn art_names(view: &BoardView) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for name in view.cells.iter().flat_map(|cell| cell.art.iter()) {
-        if !names.contains(name) {
-            names.push(name.clone());
+/// Every different picture a view uses, in the order first seen.
+pub fn art_pieces(view: &BoardView) -> Vec<ArtPiece> {
+    let mut pieces: Vec<ArtPiece> = Vec::new();
+    for piece in view.cells.iter().flat_map(|cell| cell.art.iter()) {
+        if !pieces.contains(piece) {
+            pieces.push(piece.clone());
         }
     }
-    names
+    pieces
+}
+
+/// The names of every different wiki icon a view uses, in the order first seen.
+pub fn icon_names(view: &BoardView) -> Vec<String> {
+    art_pieces(view)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            ArtPiece::Icon(name) => Some(name),
+            ArtPiece::Image(_) => None,
+        })
+        .collect()
+}
+
+/// The names of every different uploaded image a view uses, in the order first seen.
+pub fn image_names(view: &BoardView) -> Vec<String> {
+    art_pieces(view)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            ArtPiece::Image(name) => Some(name),
+            ArtPiece::Icon(_) => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -185,6 +220,8 @@ mod tests {
             count_mode: CountMode::Total,
             required_count: count,
             label: None,
+            detail: None,
+            art: None,
         }
     }
 
@@ -262,7 +299,10 @@ mod tests {
 
         assert_eq!(
             default_art(&item_tile("Shard", 2), &catalog, &names),
-            ["Shard", "Shard"]
+            [
+                ArtPiece::Icon("Shard".to_string()),
+                ArtPiece::Icon("Shard".to_string())
+            ]
         );
         assert_eq!(
             default_art(&item_tile("Shard", 4), &catalog, &names).len(),
@@ -270,7 +310,7 @@ mod tests {
         );
         assert_eq!(
             default_art(&item_tile("Scale", 100), &catalog, &names),
-            ["Scale"]
+            [ArtPiece::Icon("Scale".to_string())]
         );
     }
 
@@ -280,8 +320,9 @@ mod tests {
 
         let art = default_art(&set_tile(CountMode::Total, 1), &catalog, &names(&catalog));
 
+        let names: Vec<&str> = art.iter().map(ArtPiece::name).collect();
         assert_eq!(
-            art,
+            names,
             [
                 "Armadyl hilt",
                 "Bandos hilt",
@@ -289,6 +330,36 @@ mod tests {
                 "Zamorak hilt"
             ]
         );
+    }
+
+    #[test]
+    fn chosen_art_replaces_the_default_and_is_capped() {
+        let catalog = catalog();
+        let mut tile = item_tile("Glacor core", 1);
+        tile.art = Some(
+            (0..7)
+                .map(|index| ArtPiece::Image(format!("art {index}")))
+                .collect(),
+        );
+        tile.detail = Some("Hard mode".to_string());
+        let bingo = crate::db::bingos::Bingo {
+            id: 1,
+            name: "Winter".to_string(),
+            guild_id: 1,
+            starts_at: "2027-01-12T00:00:00Z".parse().unwrap(),
+            ends_at: "2027-01-26T00:00:00Z".parse().unwrap(),
+            board_rows: 1,
+            board_columns: 1,
+            member_fee: 0,
+            guest_fee: 0,
+            team_size: None,
+        };
+
+        let view = board_view(&bingo, &[tile], &catalog);
+
+        assert_eq!(view.cells[0].art.len(), MAX_ART);
+        assert_eq!(view.cells[0].detail.as_deref(), Some("Hard mode"));
+        assert_eq!(image_names(&view)[0], "art 0");
     }
 
     #[test]
@@ -305,8 +376,12 @@ mod tests {
             row,
             column,
             title: String::new(),
+            detail: None,
             badge: Some("×100".to_string()),
-            art: art.iter().map(|name| name.to_string()).collect(),
+            art: art
+                .iter()
+                .map(|name| ArtPiece::Icon(name.to_string()))
+                .collect(),
             state: CellState::Plain,
         }
     }
@@ -363,6 +438,7 @@ mod tests {
             cells: vec![plain(0, 0, &["A", "A"]), plain(0, 1, &["B", "A"])],
         };
 
-        assert_eq!(art_names(&view), ["A", "B"]);
+        assert_eq!(icon_names(&view), ["A", "B"]);
+        assert!(image_names(&view).is_empty());
     }
 }

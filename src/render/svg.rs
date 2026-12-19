@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use crate::db::tile_art::ArtPiece;
 use crate::render::layout::{Scene, Shape};
 
 /// The prefix of the image references written into the SVG. The rasteriser resolves only these,
@@ -22,12 +23,12 @@ pub fn escape(text: &str) -> String {
     escaped
 }
 
-/// Writes a scene as an SVG document, with every icon referenced as `icon:<n>`.
+/// Writes a scene as an SVG document, with every picture referenced as `icon:<n>`.
 ///
-/// Returns the document and the icon names in the order of their numbers. Icons are drawn with
-/// nearest-neighbour scaling so pixel art stays crisp.
-pub fn to_svg(scene: &Scene) -> (String, Vec<String>) {
-    let mut icons: Vec<String> = Vec::new();
+/// Returns the document and the pictures in the order of their numbers. Wiki icons are drawn with
+/// nearest-neighbour scaling so pixel art stays crisp; smooth pictures use normal filtering.
+pub fn to_svg(scene: &Scene) -> (String, Vec<ArtPiece>) {
+    let mut icons: Vec<ArtPiece> = Vec::new();
     let mut out = String::new();
     let _ = write!(
         out,
@@ -80,17 +81,22 @@ pub fn to_svg(scene: &Scene) -> (String, Vec<String>) {
                     escape(text)
                 );
             }
-            Shape::Icon { name, rect } => {
-                let index = match icons.iter().position(|known| known == name) {
+            Shape::Icon { art, rect, smooth } => {
+                let index = match icons.iter().position(|known| known == art) {
                     Some(index) => index,
                     None => {
-                        icons.push(name.clone());
+                        icons.push(art.clone());
                         icons.len() - 1
                     }
                 };
+                let rendering = if *smooth {
+                    "optimizeQuality"
+                } else {
+                    "optimizeSpeed"
+                };
                 let _ = write!(
                     out,
-                    r#"<image x="{:.0}" y="{:.0}" width="{:.0}" height="{:.0}" image-rendering="optimizeSpeed" preserveAspectRatio="none" xlink:href="{ICON_HREF}{index}"/>"#,
+                    r#"<image x="{:.0}" y="{:.0}" width="{:.0}" height="{:.0}" image-rendering="{rendering}" preserveAspectRatio="none" xlink:href="{ICON_HREF}{index}"/>"#,
                     rect.x, rect.y, rect.width, rect.height
                 );
             }
@@ -117,7 +123,8 @@ mod tests {
 
     fn icon(name: &str) -> Shape {
         Shape::Icon {
-            name: name.to_string(),
+            art: ArtPiece::Icon(name.to_string()),
+            smooth: false,
             rect: Rect {
                 x: 1.0,
                 y: 2.0,
@@ -150,7 +157,8 @@ mod tests {
     fn icons_are_numbered_once_each_in_order() {
         let (svg, icons) = to_svg(&scene(vec![icon("A"), icon("B"), icon("A")]));
 
-        assert_eq!(icons, ["A", "B"]);
+        let names: Vec<&str> = icons.iter().map(ArtPiece::name).collect();
+        assert_eq!(names, ["A", "B"]);
         assert_eq!(svg.matches("xlink:href=\"icon:0\"").count(), 2);
         assert_eq!(svg.matches("xlink:href=\"icon:1\"").count(), 1);
         assert!(svg.contains("image-rendering=\"optimizeSpeed\""));

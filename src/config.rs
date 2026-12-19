@@ -16,7 +16,11 @@ pub struct Config {
     pub dev_guild_id: Option<GuildId>,
     pub poller: Option<PollerSettings>,
     pub icon_cache: Option<PathBuf>,
+    pub upload_dir: PathBuf,
 }
+
+/// Where uploaded images are kept when `UPLOAD_DIR` is not set.
+const DEFAULT_UPLOAD_DIR: &str = "uploads";
 
 /// Where item icons are cached when `ICON_CACHE_DIR` is not set.
 const DEFAULT_ICON_CACHE: &str = "cache/icons";
@@ -87,7 +91,7 @@ fn poller_settings() -> Result<Option<PollerSettings>> {
 
 impl Config {
     /// Builds a `Config` from `DISCORD_TOKEN`, `DATABASE_URL`, the optional `DEV_GUILD_ID`,
-    /// the optional poller settings and the optional icon settings.
+    /// the optional poller settings, the optional icon settings and the optional `UPLOAD_DIR`.
     ///
     /// # Errors
     /// Returns an error naming the first required variable that is missing, if `DEV_GUILD_ID` is
@@ -111,6 +115,13 @@ impl Config {
             dev_guild_id,
             poller: poller_settings()?,
             icon_cache: icon_cache()?,
+            upload_dir: PathBuf::from(
+                std::env::var("UPLOAD_DIR")
+                    .ok()
+                    .map(|raw| raw.trim().to_string())
+                    .filter(|raw| !raw.is_empty())
+                    .unwrap_or_else(|| DEFAULT_UPLOAD_DIR.to_string()),
+            ),
         })
     }
 }

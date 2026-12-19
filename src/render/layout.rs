@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::db::tile_art::ArtPiece;
 use crate::render::fonts::Face;
 use crate::render::icon_layout::arrange;
 use crate::render::text::{FittedText, Measure, fit};
@@ -56,8 +57,9 @@ pub enum Shape {
         color: String,
     },
     Icon {
-        name: String,
+        art: ArtPiece,
         rect: Rect,
+        smooth: bool,
     },
 }
 
@@ -81,13 +83,13 @@ pub enum LayoutError {
 /// match the cells admins type (`R2 C3`), and one cell per position with its title, icons and
 /// count badge.
 ///
-/// `icon_sizes` gives the native size of each icon that is available. An icon that is not gets
-/// a placeholder of the same footprint, so the layout does not move once it arrives.
+/// `icon_sizes` gives the native size of each picture that is available. One that is not gets a
+/// placeholder, so the board still reads while icons are fetched or after an image is deleted.
 pub fn layout(
     view: &BoardView,
     theme: &Theme,
     measure: &dyn Measure,
-    icon_sizes: &HashMap<String, (f32, f32)>,
+    icon_sizes: &HashMap<ArtPiece, (f32, f32)>,
 ) -> Result<Scene, LayoutError> {
     if view.rows == 0 || view.columns == 0 {
         return Err(LayoutError::Empty);
@@ -177,26 +179,41 @@ pub fn layout(
     })
 }
 
-/// Lays out the inside of one filled cell: title at the top, badge at the bottom and icons in
-/// the space between. An open cell with some progress also gets a bar along its bottom edge.
+/// Lays out the inside of one filled cell: title and detail line at the top, badge at the bottom
+/// and pictures in the space between. An open cell with some progress also gets a bar along its
+/// bottom edge.
+///
+/// Wiki icons are pixel art, enlarged in whole steps and drawn without smoothing. A cell holding
+/// any uploaded image scales its pictures to fill their slots and draws them smoothly.
 fn push_cell(
     shapes: &mut Vec<Shape>,
     theme: &Theme,
     measure: &dyn Measure,
-    icon_sizes: &HashMap<String, (f32, f32)>,
+    icon_sizes: &HashMap<ArtPiece, (f32, f32)>,
     rect: Rect,
     content: &CellView,
 ) {
     let padding = theme.cell_padding;
     let inner_width = rect.width - padding * 2.0;
     let fitted = fit_style(measure, &content.title, &theme.cell_title, inner_width);
-    let art_top = push_lines(
+    let mut art_top = push_lines(
         shapes,
         &fitted,
         &theme.cell_title,
         rect.center_x(),
         rect.y + padding,
-    ) + padding * 0.5;
+    );
+    if let Some(detail) = &content.detail {
+        let fitted = fit_style(measure, detail, &theme.cell_detail, inner_width);
+        art_top = push_lines(
+            shapes,
+            &fitted,
+            &theme.cell_detail,
+            rect.center_x(),
+            art_top + padding * 0.2,
+        );
+    }
+    art_top += padding * 0.5;
 
     if let CellState::Open { have, required } = content.state
         && have > 0
@@ -266,11 +283,16 @@ fn push_cell(
         .iter()
         .map(|name| icon_sizes.get(name).copied().unwrap_or(MISSING_ICON))
         .collect();
-    for (name, placed) in art.iter().zip(arrange(area, &sizes, theme.icon_max_scale)) {
-        if icon_sizes.contains_key(name) {
+    let pixel_art = art.iter().all(|piece| matches!(piece, ArtPiece::Icon(_)));
+    for (piece, placed) in art
+        .iter()
+        .zip(arrange(area, &sizes, theme.icon_max_scale, pixel_art))
+    {
+        if icon_sizes.contains_key(piece) {
             shapes.push(Shape::Icon {
-                name: name.clone(),
+                art: piece.clone(),
                 rect: placed,
+                smooth: !pixel_art,
             });
         } else {
             shapes.push(Shape::Box {
@@ -339,10 +361,15 @@ pub mod tests {
             row,
             column,
             title: "Full GWD1 set".to_string(),
+            detail: None,
             badge: badge.map(str::to_string),
-            art: art.iter().map(|name| name.to_string()).collect(),
+            art: art.iter().map(|name| icon(name)).collect(),
             state: CellState::Plain,
         }
+    }
+
+    pub fn icon(name: &str) -> ArtPiece {
+        ArtPiece::Icon(name.to_string())
     }
 
     fn boxes(scene: &Scene) -> Vec<(Rect, bool)> {
@@ -444,7 +471,7 @@ pub mod tests {
 
     #[test]
     fn available_icons_are_drawn_and_missing_ones_get_a_placeholder() {
-        let sizes = HashMap::from([("Bandos hilt".to_string(), (30.0, 26.0))]);
+        let sizes = HashMap::from([(icon("Bandos hilt"), (30.0, 26.0))]);
         let scene = layout(
             &view(
                 1,
@@ -457,15 +484,15 @@ pub mod tests {
         )
         .unwrap();
 
-        let icons: Vec<&String> = scene
+        let icons: Vec<(&ArtPiece, bool)> = scene
             .shapes
             .iter()
             .filter_map(|shape| match shape {
-                Shape::Icon { name, .. } => Some(name),
+                Shape::Icon { art, smooth, .. } => Some((art, *smooth)),
                 _ => None,
             })
             .collect();
-        assert_eq!(icons, ["Bandos hilt"]);
+        assert_eq!(icons, [(&icon("Bandos hilt"), false)]);
         let placeholders = scene
             .shapes
             .iter()
@@ -518,9 +545,40 @@ pub mod tests {
     }
 
     #[test]
+    fn uploaded_images_are_drawn_smoothly_and_the_detail_line_is_shown() {
+        let upload = ArtPiece::Image("Bleed".to_string());
+        let mut content = cell(0, 0, &[], None);
+        content.art = vec![upload.clone()];
+        content.detail = Some("Hard mode only".to_string());
+        let sizes = HashMap::from([(upload.clone(), (1200.0, 800.0))]);
+
+        let scene = layout(
+            &view(1, 1, vec![content]),
+            &Theme::classic(),
+            &FixedWidth,
+            &sizes,
+        )
+        .unwrap();
+
+        let drawn: Vec<(&ArtPiece, bool, f32)> = scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Icon { art, smooth, rect } => Some((art, *smooth, rect.width)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].0, &upload);
+        assert!(drawn[0].1);
+        assert!(drawn[0].2 < 300.0);
+        assert!(texts(&scene).contains(&"Hard mode only".to_string()));
+    }
+
+    #[test]
     fn the_same_view_always_gives_the_same_scene() {
         let board = view(3, 3, vec![cell(1, 1, &["A", "B", "C"], Some("Any 3"))]);
-        let sizes = HashMap::from([("A".to_string(), (30.0, 30.0))]);
+        let sizes = HashMap::from([(icon("A"), (30.0, 30.0))]);
 
         assert_eq!(
             layout(&board, &Theme::classic(), &FixedWidth, &sizes),

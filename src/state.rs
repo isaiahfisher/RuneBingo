@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 
+use crate::assets::store::AssetFiles;
 use crate::render::service::BoardRenderer;
 use crate::runescape::RunescapeClient;
 
@@ -13,6 +14,7 @@ pub struct Data {
     pub db: PgPool,
     pub runescape: RunescapeClient,
     pub renderer: Arc<BoardRenderer>,
+    pub assets: Arc<AssetFiles>,
 }
 
 /// Error type returned by every command. `anyhow::Error` lets `?` convert almost any error.

@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod bingos;
 pub mod catalog;
 pub mod claims;
@@ -12,6 +13,7 @@ pub mod rulesets;
 pub mod scoring;
 pub mod status;
 pub mod teams;
+pub mod tile_art;
 pub mod tiles;
 
 #[cfg(test)]

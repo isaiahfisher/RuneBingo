@@ -364,6 +364,8 @@ mod tests {
                 count_mode: CountMode::Total,
                 required_count: 1,
                 label: label.map(str::to_string),
+                detail: None,
+                art: None,
             },
             items: [item].into_iter().collect(),
         }

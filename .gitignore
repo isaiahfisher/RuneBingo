@@ -32,6 +32,9 @@ CLAUDE.local.md
 # Item icons fetched from the RuneScape Wiki
 /cache/
 
+# Images uploaded with /tile art
+/uploads/
+
 
 # Added by cargo
 

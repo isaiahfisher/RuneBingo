@@ -40,7 +40,7 @@ fn overview(group: &str) -> &'static str {
              Admins build the board with `/board create` (or carry on with `/board edit`), or fill single cells with `/tile`. Everyone can see the board as a picture with `/board show`, with item icons from the RuneScape Wiki and a badge giving each tile's count, and a team's progress with `/board status`, which marks done tiles in green and shows progress such as `37/100` on the rest."
         }
         "tile" => {
-            "Power-user commands for changing one cell of a board without opening the board editor. `/tile set` fills a cell in one go, replacing what was there. `/tile edit` changes only the options you give and keeps the rest. Both are for bingo admins."
+            "Power-user commands for changing one cell of a board without opening the board editor. `/tile set` fills a cell in one go, replacing what was there. `/tile edit` changes only the options you give and keeps the rest. `/tile art` picks the pictures a tile shows: an uploaded image, wiki icons, or the defaults again. `/tile images` lists this server's uploads and `/tile delete_image` removes one. All are for bingo admins."
         }
         "team" => {
             "Teams are created per bingo, and players are put on them by admins. Drops count for the team a player is on now, and a player on no team scores for nobody. A bingo can have a team size limit, set when it is created or with `/team size`. Anyone can see the teams with `/team list`."
@@ -259,7 +259,8 @@ const BOARD_JSON_EXAMPLE: &str = r#"{
     { "cell": "R1 C1", "item": "Glacor core", "label": "Frozen Core" },
     { "cell": "R1 C2", "item": "Ancient scale", "count": 100 },
     { "cell": "R2 C1", "set": "GWD1 Hilts", "count": 4, "mode": "distinct" },
-    { "cell": "R2 C2", "set": "Telos drops", "count": 2 }
+    { "cell": "R2 C2", "set": "Telos drops", "count": 2,
+      "detail": "Enrage 1000%+", "art": ["Zaros godsword", { "image": "Telos banner" }] }
   ]
 }"#;
 
@@ -280,7 +281,9 @@ fn board_json_pages() -> Vec<String> {
          • `item` or `set` (exactly one): the name of a stored item, or of an item set. Case and extra spaces do not matter, and an item also matches its Adventurer's Log spelling. Browse names with `/itemset list` and `/itemset show`.\n\
          • `count` (optional): how many drops are needed, 1 to 100000. Default 1.\n\
          • `mode` (optional, sets only): `\"total\"` counts every drop from the set (the default); `\"distinct\"` counts each different item once, so `count` cannot be more than the set holds.\n\
-         • `label` (optional): a short name shown for the tile, up to 100 characters.\n\n\
+         • `label` (optional): a short name shown for the tile, up to 100 characters.\n\
+         • `detail` (optional): a second, smaller line under the name, up to 100 characters.\n\
+         • `art` (optional): up to 5 pictures shown instead of the default icons. A plain name is a RuneScape Wiki icon (`\"Bandos hilt\"` is `File:Bandos hilt.png`); `{\"image\": \"name\"}` is an image uploaded with `/tile art`. A picture that cannot be found is a warning in the preview, not a problem: you can still save, and the reply lists the `/tile art` commands that add each one.\n\n\
          **Common problems**\n\
          • *The JSON could not be read … at line 3 column 41*: a syntax slip near that spot, often a missing or extra comma or quote.\n\
          • *unknown field `cuont`*: a misspelt key. Only the fields above are allowed.\n\

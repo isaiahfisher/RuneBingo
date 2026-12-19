@@ -1,3 +1,4 @@
+mod assets;
 mod commands;
 mod config;
 mod db;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use poise::serenity_prelude as serenity;
 
+use crate::assets::store::AssetFiles;
 use crate::config::Config;
 use crate::icons::live::{IconService, keep_warm};
 use crate::render::service::BoardRenderer;
@@ -75,6 +77,7 @@ async fn main() -> Result<()> {
         }
     };
     let renderer = Arc::new(BoardRenderer::new(icons));
+    let assets = Arc::new(AssetFiles::open(&config.upload_dir)?);
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
@@ -91,6 +94,7 @@ async fn main() -> Result<()> {
                     db: pool,
                     runescape,
                     renderer,
+                    assets,
                 })
             })
         })

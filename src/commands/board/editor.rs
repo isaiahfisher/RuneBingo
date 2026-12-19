@@ -171,7 +171,8 @@ impl Editor {
         self.pending.label = label;
     }
 
-    /// Builds the tile to store for the cell under the cursor.
+    /// Builds the tile to store for the cell under the cursor. A detail line already on the tile
+    /// is kept, since the editor does not change it.
     ///
     /// # Errors
     /// Returns a message if no drop is picked or the count rules are broken.
@@ -181,14 +182,20 @@ impl Editor {
             .target
             .as_ref()
             .ok_or("Pick a drop for this cell first.")?;
-        new_tile_for(
+        let mut tile = new_tile_for(
             self.bingo.id,
             self.cursor_cell(),
             target,
             self.pending.mode,
             self.pending.required_count,
             self.pending.label.clone(),
-        )
+        )?;
+        tile.detail = self
+            .slots
+            .get(self.cursor)
+            .and_then(Option::as_ref)
+            .and_then(|placed| placed.detail.clone());
+        Ok(tile)
     }
 
     /// Records that the tile under the cursor was stored. Its amount becomes the starting value for
@@ -286,6 +293,8 @@ mod tests {
             count_mode: CountMode::Total,
             required_count: 3,
             label: None,
+            detail: None,
+            art: None,
         }
     }
 

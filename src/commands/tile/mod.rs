@@ -1,3 +1,4 @@
+mod art;
 pub(crate) mod input;
 pub(crate) mod messages;
 
@@ -10,13 +11,13 @@ use crate::commands::common::{
 };
 use crate::commands::help::group_help;
 use crate::commands::tile::input::{
-    DropName, TargetChoice, TargetSource, TileEdit, cell_of, check_tile_values, drop_value,
-    new_tile_for, parse_cell, parse_drop,
+    DropName, TargetChoice, TargetSource, TileEdit, cell_of, check_tile_values, clean_detail,
+    drop_value, new_tile_for, parse_cell, parse_drop,
 };
 use crate::commands::tile::messages::{cell_label, placed_message, unchanged_message};
 use crate::db::bingos;
 use crate::db::count_mode::CountMode;
-use crate::db::tiles::{self, Target, Tile};
+use crate::db::tiles::{self, NewTile, Target, Tile};
 use crate::state::{Context, Error};
 
 const SUGGESTION_LIMIT: usize = 25;
@@ -43,10 +44,19 @@ impl From<CountModeChoice> for CountMode {
 ///
 /// Boards are built whole with `/board create` and shown with `/board show`. `/tile set` fills a
 /// cell in one command, and `/tile edit` changes some values of a cell and keeps the rest.
+/// `/tile art` picks the pictures a tile shows, and `/tile images` lists the images uploaded
+/// for this server.
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("set", "edit", "group_help"),
+    subcommands(
+        "set",
+        "edit",
+        "crate::commands::tile::art::art",
+        "crate::commands::tile::art::images",
+        "crate::commands::tile::art::delete_image",
+        "group_help"
+    ),
     subcommand_required
 )]
 pub async fn tile(_ctx: Context<'_>) -> Result<(), Error> {
@@ -120,7 +130,10 @@ fn cell_suggestions(
 ///
 /// Nothing is suggested until a bingo is chosen. A failed lookup is logged and gives no
 /// suggestions, so the admin can still type a cell such as `R2 C3`.
-async fn autocomplete_cell(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
+pub(crate) async fn autocomplete_cell(
+    ctx: Context<'_>,
+    partial: &str,
+) -> CreateAutocompleteResponse {
     let lookup = async {
         let Some(name) = typed_bingo_name(&ctx) else {
             return Ok(Vec::new());
@@ -193,8 +206,9 @@ async fn resolve_drop(pool: &sqlx::PgPool, name: DropName<'_>) -> anyhow::Result
 ///
 /// Both `cell` and `drop` suggest as you type: cells show what they hold, empty ones first, and
 /// drops search every item and item set. Whatever the cell held before is replaced: options left
-/// out take their defaults (1 drop, counting total drops, no label). Use `/tile edit`
-/// to change some values and keep the rest. The reply is private.
+/// out take their defaults (1 drop, counting total drops, no label or detail). Art chosen with
+/// `/tile art` stays if the cell keeps the same drop. Use `/tile edit` to change some values and
+/// keep the rest. The reply is private.
 #[poise::command(
     slash_command,
     guild_only,
@@ -220,6 +234,7 @@ pub async fn set(
         CountModeChoice,
     >,
     #[description = "A short name shown for the tile"] label: Option<String>,
+    #[description = "A second line under the name, such as Hard mode only"] detail: Option<String>,
 ) -> Result<(), Error> {
     let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
         return Ok(());
@@ -240,6 +255,10 @@ pub async fn set(
     };
     let (required_count, label) = match check_tile_values(required_count, label.as_deref()) {
         Ok(values) => values,
+        Err(message) => return reply_private(ctx, message).await,
+    };
+    let detail = match detail.as_deref().map(clean_detail).transpose() {
+        Ok(detail) => detail.flatten(),
         Err(message) => return reply_private(ctx, message).await,
     };
 
@@ -270,7 +289,7 @@ pub async fn set(
         required_count,
         label,
     ) {
-        Ok(tile) => tile,
+        Ok(tile) => NewTile { detail, ..tile },
         Err(message) => return reply_private(ctx, message).await,
     };
 
@@ -306,7 +325,7 @@ async fn resolve_target(
 ///
 /// Only the options you give change. Everything else stays as it was. In an empty cell, give an
 /// `item` or an `item_set`, and the count defaults to 1. Row and column count from 1.
-/// Give a blank `label` to remove it. The reply is private.
+/// Give a blank `label` or `detail` to remove it. The reply is private.
 #[poise::command(
     slash_command,
     guild_only,
@@ -336,6 +355,7 @@ pub async fn edit(
     required_count: Option<i64>,
     #[description = "How an item set is counted"] mode: Option<CountModeChoice>,
     #[description = "A short name shown for the tile. Blank removes it"] label: Option<String>,
+    #[description = "A second line under the name. Blank removes it"] detail: Option<String>,
 ) -> Result<(), Error> {
     let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
         return Ok(());
@@ -348,6 +368,7 @@ pub async fn edit(
         item_set: item_set.as_deref(),
         mode: mode.map(CountMode::from),
         label: label.as_deref(),
+        detail: detail.as_deref(),
     };
     let draft = match request.check(bingo.board_rows, bingo.board_columns) {
         Ok(draft) => draft,
@@ -392,6 +413,8 @@ mod tests {
             count_mode: CountMode::Total,
             required_count: 1,
             label: label.map(str::to_string),
+            detail: None,
+            art: None,
         }
     }
 

@@ -8,7 +8,7 @@ use serenity::{
 
 use crate::commands::board::board_text;
 use crate::commands::board::json::{self, PlannedTile};
-use crate::commands::board::picture::board_picture;
+use crate::commands::board::picture::{checked_board_picture, fix_commands, missing_warning};
 use crate::commands::common::{plural, reply_private};
 use crate::db::bingos::Bingo;
 use crate::db::catalog;
@@ -20,6 +20,12 @@ const MAX_FILE_BYTES: u32 = 64 * 1024;
 const SAVE_ID: &str = "board-json-save";
 const CANCEL_ID: &str = "board-json-cancel";
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The most cells with missing pictures listed in the preview, keeping it within Discord's limit.
+const MAX_WARNING_LINES: usize = 12;
+
+/// The most `/tile art` commands listed after saving, keeping the reply within Discord's limit.
+const MAX_FIX_LINES: usize = 8;
 
 /// Where the board JSON came from: pasted into the `json` option, or attached as `json_file`.
 pub enum Source<'a> {
@@ -104,7 +110,10 @@ fn preview_embed(bingo: &Bingo, preview: &[Tile]) -> CreateEmbed {
 /// Builds a whole board from JSON: checks it, shows a private preview, and saves every tile only
 /// when the admin presses Save.
 ///
-/// Any problem in the JSON is listed and nothing is saved. Cancelling, or not answering within ten
+/// Any problem in the JSON is listed and nothing is saved. Pictures that cannot be drawn, a wiki
+/// icon with no file or an uploaded image that does not exist, are only warnings: the preview names
+/// them with a suggested wiki file where one is found, the board can still be saved, and the reply
+/// lists the `/tile art` commands that fill them in. Cancelling, or not answering within ten
 /// minutes, saves nothing. If tiles were added to the board while the preview was open, nothing is
 /// saved either, because a board is never replaced from JSON.
 pub async fn run(ctx: Context<'_>, bingo: Bingo, source: Source<'_>) -> Result<(), Error> {
@@ -131,7 +140,17 @@ pub async fn run(ctx: Context<'_>, bingo: Bingo, source: Source<'_>) -> Result<(
     };
 
     let preview: Vec<Tile> = planned.iter().map(PlannedTile::preview).collect();
-    let picture = board_picture(ctx, &bingo, &preview, &catalog).await;
+    let (picture, missing, missing_cells) =
+        checked_board_picture(ctx, &bingo, &preview, &catalog).await;
+    let mut content = preview_text(&bingo, preview.len());
+    if !missing_cells.is_empty() {
+        content.push_str("\n\nSome pictures could not be drawn and show a placeholder. You can still save, then add them with `/tile art`:\n");
+        content.push_str(&missing_warning(
+            &missing_cells,
+            &missing,
+            MAX_WARNING_LINES,
+        ));
+    }
     let buttons = vec![CreateActionRow::Buttons(vec![
         CreateButton::new(SAVE_ID)
             .label("Save")
@@ -142,10 +161,15 @@ pub async fn run(ctx: Context<'_>, bingo: Bingo, source: Source<'_>) -> Result<(
         .components(buttons)
         .ephemeral(true);
     let reply = match picture {
-        Some(file) => reply
-            .content(preview_text(&bingo, preview.len()))
-            .attachment(file),
-        None => reply.embed(preview_embed(&bingo, &preview)),
+        Some(file) => reply.content(content).attachment(file),
+        None => {
+            let reply = reply.embed(preview_embed(&bingo, &preview));
+            if missing.is_empty() {
+                reply
+            } else {
+                reply.content(content)
+            }
+        }
     };
     let handle = ctx.send(reply).await?;
     let message_id = handle.message().await?.id;
@@ -164,11 +188,23 @@ pub async fn run(ctx: Context<'_>, bingo: Bingo, source: Source<'_>) -> Result<(
     let text = if saving {
         let new: Vec<NewTile> = planned.into_iter().map(|tile| tile.new).collect();
         match tiles::place_all(&ctx.data().db, bingo.id, &new).await? {
-            PlaceAllOutcome::Saved(count) => format!(
-                "Saved {} to **{}**. Show it with `/board show`, or change single cells with `/tile set` or `/board edit`.",
-                plural(count as i64, "tile"),
-                bingo.name
-            ),
+            PlaceAllOutcome::Saved(count) => {
+                let mut text = format!(
+                    "Saved {} to **{}**. Show it with `/board show`, or change single cells with `/tile set` or `/board edit`.",
+                    plural(count as i64, "tile"),
+                    bingo.name
+                );
+                if !missing_cells.is_empty() {
+                    text.push_str("\n\nSome tiles are missing a picture. Copy a command to add each one, attaching an image as `file`:\n");
+                    text.push_str(&fix_commands(
+                        &bingo.name,
+                        &missing_cells,
+                        &missing,
+                        MAX_FIX_LINES,
+                    ));
+                }
+                text
+            }
             PlaceAllOutcome::BoardNotEmpty => format!(
                 "Tiles were added to **{}** while this preview was open, and a board is never replaced from JSON. Nothing was saved. Use `/board edit` or `/tile set` instead.",
                 bingo.name

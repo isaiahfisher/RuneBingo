@@ -78,11 +78,43 @@ struct ImageInfo {
     url: String,
 }
 
+/// The body of a `list=search` request, or the error the API returns instead.
+#[derive(Deserialize)]
+struct SearchResponse {
+    query: Option<SearchBody>,
+    error: Option<ApiError>,
+}
+
+/// The pages a full-text or title-prefix search found, best match first.
+#[derive(Deserialize)]
+struct SearchBody {
+    #[serde(default)]
+    search: Vec<SearchHit>,
+    #[serde(default)]
+    prefixsearch: Vec<SearchHit>,
+}
+
+/// One page a search found.
+#[derive(Deserialize)]
+struct SearchHit {
+    title: String,
+}
+
 /// A MediaWiki API error, such as `missingtitle` for a page that does not exist.
 #[derive(Deserialize)]
 struct ApiError {
     code: String,
     info: String,
+}
+
+/// The name of a PNG file page title, such as `Araxyte pet` for `File:Araxyte pet.png`, or
+/// `None` for any other page.
+fn png_file_name(title: &str) -> Option<String> {
+    let name = title.strip_prefix("File:")?;
+    let stem = name
+        .strip_suffix(".png")
+        .or_else(|| name.strip_suffix(".PNG"))?;
+    (!stem.is_empty()).then(|| stem.to_string())
 }
 
 /// Reads page structure and wikitext from the RuneScape Wiki's MediaWiki API.
@@ -190,6 +222,67 @@ impl WikiClient {
             .collect())
     }
 
+    /// Searches the wiki's files for `query` and returns the names of up to `limit` PNG files,
+    /// best match first, without their `File:` prefix and `.png` ending. With `prefix`, only
+    /// files whose names start with `query` are found; otherwise the search is full text.
+    ///
+    /// # Errors
+    /// Returns an error if the request fails or the API reports an error.
+    pub async fn search_png_files(
+        &self,
+        query: &str,
+        limit: usize,
+        prefix: bool,
+    ) -> Result<Vec<String>> {
+        let mut url = Url::parse(WIKI_API_URL).context("invalid wiki API URL")?;
+        let fetched = (limit * 2).max(1).to_string();
+        url.query_pairs_mut()
+            .append_pair("action", "query")
+            .append_pair("format", "json")
+            .append_pair("formatversion", "2");
+        if prefix {
+            url.query_pairs_mut()
+                .append_pair("list", "prefixsearch")
+                .append_pair("psnamespace", "6")
+                .append_pair("pslimit", &fetched)
+                .append_pair("pssearch", query);
+        } else {
+            url.query_pairs_mut()
+                .append_pair("list", "search")
+                .append_pair("srnamespace", "6")
+                .append_pair("srlimit", &fetched)
+                .append_pair("srsearch", query);
+        }
+
+        tokio::time::sleep(REQUEST_GAP).await;
+        let response = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .context("wiki file search failed")?
+            .error_for_status()
+            .context("wiki file search failed")?
+            .json::<SearchResponse>()
+            .await
+            .context("could not decode the wiki file search")?;
+        if let Some(error) = response.error {
+            bail!(
+                "wiki error searching files: {} ({})",
+                error.info,
+                error.code
+            );
+        }
+        Ok(response
+            .query
+            .map(|body| body.prefixsearch.into_iter().chain(body.search).collect())
+            .unwrap_or_else(Vec::new)
+            .into_iter()
+            .filter_map(|hit| png_file_name(&hit.title))
+            .take(limit)
+            .collect())
+    }
+
     /// Downloads an image file from the wiki, refusing any other host.
     ///
     /// # Errors
@@ -244,5 +337,21 @@ impl WikiClient {
         response
             .parse
             .with_context(|| format!("the wiki response for {page:?} had no parse result"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_png_file_titles_give_a_name() {
+        assert_eq!(
+            png_file_name("File:Araxyte pet.png").as_deref(),
+            Some("Araxyte pet")
+        );
+        assert_eq!(png_file_name("File:Araxyte pet.gif"), None);
+        assert_eq!(png_file_name("Araxyte pet"), None);
+        assert_eq!(png_file_name("File:.png"), None);
     }
 }

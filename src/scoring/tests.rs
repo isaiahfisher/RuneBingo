@@ -27,6 +27,8 @@ pub(crate) fn tile(
             count_mode: mode,
             required_count: required,
             label: None,
+            detail: None,
+            art: None,
         },
         items: items.iter().copied().collect(),
     }

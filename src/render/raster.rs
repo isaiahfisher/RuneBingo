@@ -1,20 +1,20 @@
-use std::sync::Arc;
-
 use anyhow::{Context, Result};
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{ImageHrefResolver, ImageKind, Options, Resolvers, Tree};
 
 use crate::render::fonts::{Face, Fonts};
+use crate::render::images::ArtImage;
 use crate::render::svg::ICON_HREF;
 
 /// Draws an SVG document as a PNG.
 ///
-/// `icons` are the PNG files referenced as `icon:<n>` by position. Nothing else is resolved: no
-/// files, no URLs, no data embedded in the document. Text only uses the embedded fonts.
+/// `icons` are the pictures referenced as `icon:<n>` by position, each a PNG or JPEG already in
+/// memory. Nothing else is resolved: no files, no URLs, no data embedded in the document. Text
+/// only uses the embedded fonts.
 ///
 /// # Errors
 /// Returns an error if the document cannot be parsed, has no area, or the PNG cannot be encoded.
-pub fn rasterize(svg: &str, fonts: &Fonts, icons: &[Arc<Vec<u8>>]) -> Result<Vec<u8>> {
+pub fn rasterize(svg: &str, fonts: &Fonts, icons: &[ArtImage]) -> Result<Vec<u8>> {
     let options = Options {
         font_family: Face::Regular.family().to_string(),
         ..Options::default()
@@ -24,7 +24,13 @@ pub fn rasterize(svg: &str, fonts: &Fonts, icons: &[Arc<Vec<u8>>]) -> Result<Vec
             resolve_data: Box::new(|_, _, _, _| None),
             resolve_string: Box::new(|href, _, _| {
                 let index: usize = href.strip_prefix(ICON_HREF)?.parse().ok()?;
-                icons.get(index).map(|png| ImageKind::PNG(png.clone()))
+                icons.get(index).map(|image| {
+                    if image.jpeg {
+                        ImageKind::JPEG(image.data.clone())
+                    } else {
+                        ImageKind::PNG(image.data.clone())
+                    }
+                })
             }),
         },
         font: fonts,
@@ -67,7 +73,13 @@ pub mod tests {
 <image x="20" y="0" width="20" height="20" xlink:href="Cargo.toml"/></svg>"##
         );
 
-        let png = rasterize(&svg, &Fonts, &[Arc::new(square_png(4, [255, 0, 0, 255]))]).unwrap();
+        let red = ArtImage {
+            data: std::sync::Arc::new(square_png(4, [255, 0, 0, 255])),
+            jpeg: false,
+            width: 4,
+            height: 4,
+        };
+        let png = rasterize(&svg, &Fonts, &[red]).unwrap();
 
         assert_eq!(pixel(&png, 10, 10), [255, 0, 0, 255]);
         assert_eq!(pixel(&png, 30, 10), [0, 0, 0, 255]);

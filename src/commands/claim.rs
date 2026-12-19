@@ -321,6 +321,8 @@ mod tests {
                 count_mode: CountMode::Total,
                 required_count: 1,
                 label: None,
+                detail: None,
+                art: None,
             },
             items: items.iter().copied().collect(),
         }

@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use sqlx::PgPool;
 
 use crate::db::count_mode::CountMode;
+use crate::db::tile_art::{self, ArtPiece};
 use crate::db::{contains_pattern, item_sets, items};
 
 /// The SELECT shared by every tile read: a tile with its item name, item set name and set size.
@@ -14,7 +15,7 @@ macro_rules! tile_select {
                 t.item_set_id, s.name AS set_name,
                 (SELECT COUNT(*) FROM pvm_bingo.item_set_items si
                  WHERE si.item_set_id = t.item_set_id) AS set_size,
-                t.count_mode, t.required_count, t.label
+                t.count_mode, t.required_count, t.label, t.detail, t.art::TEXT AS art
          FROM pvm_bingo.tiles t
          LEFT JOIN pvm_bingo.items i ON i.id = t.item_id
          LEFT JOIN pvm_bingo.item_sets s ON s.id = t.item_set_id"
@@ -54,6 +55,9 @@ impl Target {
 }
 
 /// A tile to place or replace on a bingo board. `row` and `column` are zero-based.
+///
+/// `art` of `None` keeps the art of a tile it replaces when the target stays the same, and
+/// otherwise means the default pictures; `Some` sets the art.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewTile {
     pub bingo_id: i64,
@@ -64,9 +68,14 @@ pub struct NewTile {
     pub count_mode: CountMode,
     pub required_count: i32,
     pub label: Option<String>,
+    pub detail: Option<String>,
+    pub art: Option<Vec<ArtPiece>>,
 }
 
 /// A placed tile with its target resolved to a name. `row` and `column` are zero-based.
+///
+/// `detail` is an optional second line shown under the title. `art` is the pictures chosen for
+/// the tile, or `None` for the defaults drawn from its target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tile {
     pub id: i64,
@@ -76,10 +85,13 @@ pub struct Tile {
     pub count_mode: CountMode,
     pub required_count: i32,
     pub label: Option<String>,
+    pub detail: Option<String>,
+    pub art: Option<Vec<ArtPiece>>,
 }
 
 impl NewTile {
-    /// Whether the stored tile already has exactly these values.
+    /// Whether the stored tile already has exactly these values. Art left as `None` matches any
+    /// stored art, because placing the tile would keep it.
     pub fn matches(&self, tile: &Tile) -> bool {
         let (item_id, item_set_id) = tile.target.ids();
         self.row == tile.row
@@ -89,6 +101,8 @@ impl NewTile {
             && self.count_mode == tile.count_mode
             && self.required_count == tile.required_count
             && self.label == tile.label
+            && self.detail == tile.detail
+            && (self.art.is_none() || self.art == tile.art)
     }
 }
 
@@ -119,6 +133,8 @@ struct TileRow {
     count_mode: String,
     required_count: i32,
     label: Option<String>,
+    detail: Option<String>,
+    art: Option<String>,
 }
 
 impl TileRow {
@@ -139,6 +155,12 @@ impl TileRow {
         };
         let count_mode = CountMode::from_db(&self.count_mode)
             .with_context(|| format!("tile {} has unknown count mode", self.id))?;
+        let art = self
+            .art
+            .as_deref()
+            .map(tile_art::from_json)
+            .transpose()
+            .with_context(|| format!("tile {} has unreadable art", self.id))?;
         Ok(Tile {
             id: self.id,
             row: self.row,
@@ -147,6 +169,8 @@ impl TileRow {
             count_mode,
             required_count: self.required_count,
             label: self.label,
+            detail: self.detail,
+            art,
         })
     }
 }
@@ -199,20 +223,30 @@ pub async fn find(pool: &PgPool, bingo_id: i64, row: i32, column: i32) -> Result
 
 /// Places a tile in its cell, replacing any tile already there, and returns the stored tile.
 ///
+/// Without art of its own, a replacing tile keeps the cell's art only if it collects the same item
+/// or set, so art chosen for one drop never shows on another.
+///
 /// # Errors
 /// Returns an error if the bingo, item or item set does not exist, a table constraint rejects the
 /// values, or the query fails.
 pub async fn place(pool: &PgPool, tile: &NewTile) -> Result<Placement> {
     let inserted: bool = sqlx::query_scalar(
-        "INSERT INTO pvm_bingo.tiles
-             (bingo_id, row, col, item_id, item_set_id, count_mode, required_count, label)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        "INSERT INTO pvm_bingo.tiles AS t
+             (bingo_id, row, col, item_id, item_set_id, count_mode, required_count, label,
+              detail, art)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::JSONB)
          ON CONFLICT (bingo_id, row, col) DO UPDATE SET
              item_id = EXCLUDED.item_id,
              item_set_id = EXCLUDED.item_set_id,
              count_mode = EXCLUDED.count_mode,
              required_count = EXCLUDED.required_count,
-             label = EXCLUDED.label
+             label = EXCLUDED.label,
+             detail = EXCLUDED.detail,
+             art = COALESCE(
+                 EXCLUDED.art,
+                 CASE WHEN t.item_id IS NOT DISTINCT FROM EXCLUDED.item_id
+                       AND t.item_set_id IS NOT DISTINCT FROM EXCLUDED.item_set_id
+                      THEN t.art END)
          RETURNING (xmax = 0)",
     )
     .bind(tile.bingo_id)
@@ -223,6 +257,8 @@ pub async fn place(pool: &PgPool, tile: &NewTile) -> Result<Placement> {
     .bind(tile.count_mode.as_str())
     .bind(tile.required_count)
     .bind(&tile.label)
+    .bind(&tile.detail)
+    .bind(tile.art.as_deref().map(tile_art::to_json))
     .fetch_one(pool)
     .await
     .with_context(|| {
@@ -289,8 +325,9 @@ pub async fn place_all(pool: &PgPool, bingo_id: i64, tiles: &[NewTile]) -> Resul
     for tile in tiles {
         sqlx::query(
             "INSERT INTO pvm_bingo.tiles
-                 (bingo_id, row, col, item_id, item_set_id, count_mode, required_count, label)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                 (bingo_id, row, col, item_id, item_set_id, count_mode, required_count, label,
+                  detail, art)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::JSONB)",
         )
         .bind(bingo_id)
         .bind(tile.row)
@@ -300,6 +337,8 @@ pub async fn place_all(pool: &PgPool, bingo_id: i64, tiles: &[NewTile]) -> Resul
         .bind(tile.count_mode.as_str())
         .bind(tile.required_count)
         .bind(&tile.label)
+        .bind(&tile.detail)
+        .bind(tile.art.as_deref().map(tile_art::to_json))
         .execute(&mut *transaction)
         .await
         .with_context(|| {
@@ -331,6 +370,34 @@ pub async fn all(pool: &PgPool, bingo_id: i64) -> Result<Vec<Tile>> {
     .with_context(|| format!("failed to list tiles of bingo {bingo_id}"))?;
 
     rows.into_iter().map(TileRow::into_tile).collect()
+}
+
+/// Sets the art of the tile in one cell, or with `None` goes back to the default pictures.
+/// Returns whether the cell holds a tile.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn set_art(
+    pool: &PgPool,
+    bingo_id: i64,
+    row: i32,
+    column: i32,
+    art: Option<&[ArtPiece]>,
+) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE pvm_bingo.tiles SET art = $4::JSONB
+         WHERE bingo_id = $1 AND row = $2 AND col = $3",
+    )
+    .bind(bingo_id)
+    .bind(row)
+    .bind(column)
+    .bind(art.map(tile_art::to_json))
+    .execute(pool)
+    .await
+    .with_context(|| {
+        format!("failed to set the art of tile ({row}, {column}) in bingo {bingo_id}")
+    })?;
+    Ok(done.rows_affected() == 1)
 }
 
 /// Empties a cell. Returns whether a tile was there.
@@ -428,6 +495,8 @@ mod tests {
             count_mode: CountMode::Total,
             required_count: 1,
             label: None,
+            detail: None,
+            art: None,
         }
     }
 
@@ -612,6 +681,8 @@ mod tests {
             count_mode: CountMode::Total,
             required_count: 1,
             label: None,
+            detail: None,
+            art: Some(vec![ArtPiece::Icon("a".to_string())]),
         };
 
         assert!(new.matches(&stored));

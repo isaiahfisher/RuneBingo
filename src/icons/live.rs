@@ -9,7 +9,9 @@ use sqlx::PgPool;
 
 use crate::db::catalog;
 use crate::icons::store::DiskIconStore;
-use crate::icons::{FetchReport, IconImage, IconSource, IconStore, fetch, image_of, needs_fetch};
+use crate::icons::{
+    Entry, FetchReport, IconImage, IconSource, IconStore, fetch, image_of, needs_fetch,
+};
 use crate::wiki::WikiClient;
 
 /// How often every stored item's icon is checked for refreshing.
@@ -77,6 +79,32 @@ impl IconService {
                 Some((name.clone(), icon))
             })
             .collect()
+    }
+
+    /// Which of `names` the wiki was asked about and had no image for.
+    pub fn missing(&self, names: &[String]) -> Vec<String> {
+        names
+            .iter()
+            .filter(|name| matches!(self.store.load(name), Some(Entry { png: None, .. })))
+            .cloned()
+            .collect()
+    }
+
+    /// The closest PNG file on the wiki to a name that has no icon of its own, to suggest to the
+    /// admin: a file whose name starts with it, such as a variant like `Name (gold)`, else the best
+    /// full-text match. `None` if both searches find nothing or fail.
+    pub async fn suggest(&self, name: &str) -> Option<String> {
+        for prefix in [true, false] {
+            match self.wiki.search_png_files(name, 1, prefix).await {
+                Ok(found) => {
+                    if let Some(first) = found.into_iter().next() {
+                        return Some(first);
+                    }
+                }
+                Err(error) => tracing::warn!(%error, name, "wiki file search failed"),
+            }
+        }
+        None
     }
 
     /// Fetches whichever of `names` are due, one round at a time.

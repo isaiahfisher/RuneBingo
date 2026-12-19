@@ -454,7 +454,8 @@ What happens:
 1. The bot reads the JSON and checks every tile against the board size and the stored items and sets.
 2. If anything is wrong, **nothing is saved**. The reply lists every problem with the tile it is in (up to 15, then a count of the rest), so you can fix them all at once.
 3. Otherwise you get a private preview of the board as the same picture `/board show` posts. **Save** stores every tile together and keeps the picture as a record; **Cancel**, or ten minutes without an answer, stores nothing and removes the preview.
-4. A board that already has tiles is never replaced. `/board create` refuses it, and if someone adds tiles while your preview is open, Save stores nothing and says so. Change an existing board with `/board edit` or `/tile set`.
+4. Pictures the bot cannot find do not stop the save. A wiki icon with no file, or an `image` this server has not uploaded, is drawn as a placeholder, and the preview names each one by cell, with the closest wiki file as a suggestion when a search finds one. After **Save**, the reply lists a ready-to-copy `/tile art` command for each of those cells (up to 8): attach an image as `file`, or use the suggested icon.
+5. A board that already has tiles is never replaced. `/board create` refuses it, and if someone adds tiles while your preview is open, Save stores nothing and says so. Change an existing board with `/board edit` or `/tile set`.
 
 `/help topic:Board JSON format` explains the format inside Discord too, and `/board help` ends with the same pages.
 
@@ -467,7 +468,8 @@ What happens:
     { "cell": "R1 C1", "item": "Glacor core", "label": "Frozen Core" },
     { "cell": "R1 C2", "item": "Ancient scale", "count": 100 },
     { "cell": "R2 C1", "set": "GWD1 Hilts", "count": 4, "mode": "distinct" },
-    { "cell": "R2 C2", "set": "Telos drops", "count": 2 }
+    { "cell": "R2 C2", "set": "Telos drops", "count": 2,
+      "detail": "Enrage 1000%+", "art": ["Zaros godsword", { "image": "Telos banner" }] }
   ]
 }
 ```
@@ -482,6 +484,8 @@ The file is one object with a `tiles` list. `version` is optional; if given it m
 | `count` | no | How many drops are needed, 1 to 100000. Default 1. |
 | `mode` | no | Sets only. `"total"` (the default) counts every drop from the set. `"distinct"` counts each different item once, so `count` cannot be more than the set holds. A single item always counts the total. |
 | `label` | no | A short name shown for the tile, up to 100 characters. |
+| `detail` | no | A second, smaller line under the name, such as `Hard mode only`, up to 100 characters. |
+| `art` | no | Up to 5 pictures shown instead of the default icons, in order. A plain string is a RuneScape Wiki icon by file name, so `Bandos hilt` is `File:Bandos hilt.png` (`{"icon": "Bandos hilt"}` means the same). `{"image": "name"}` is an image uploaded to this server with [`/tile art`](#tile-art). |
 
 Any other field is refused, so a misspelt key such as `"cuont"` is reported instead of silently ignored. Common problems and what they mean:
 
@@ -500,10 +504,11 @@ Posts the board in the channel as a picture, which is the board's full record:
 
 - The bingo's name and dates across the top. The dates run from the start to the last day of the bingo, the day before its end reset.
 - Row and column numbers (`R1`, `C1` …) that match the cells you type in `/tile set`.
-- In each filled cell: the tile's label, or its item or set name; the item icons; and a badge with the count it asks for, such as `×100`, `Any 2`, `3 different` or `Full set`. A single item asked for up to four times shows its icon that many times. A set shows its first four items by name.
+- In each filled cell: the tile's label, or its item or set name; its detail line, if it has one; its pictures; and a badge with the count it asks for, such as `×100`, `Any 2`, `3 different` or `Full set`.
+- Pictures are the tile's art chosen with [`/tile art`](#tile-art), or by default its item icons: a single item asked for up to four times shows its icon that many times, and a set shows its first four items. Wiki icons are pixel art, enlarged in whole steps so they stay crisp; uploaded images are scaled smoothly to fill the cell.
 - Empty cells are drawn with a dashed outline.
 
-Icons come from the [RuneScape Wiki](#item-icons). An icon the bot has not fetched yet shows as a dashed placeholder, and appears in later pictures once it arrives. A board larger than 12 rows or columns, or a picture that fails to draw, is shown as text instead: a grid plus one line per tile. If the board has no tiles, the reply is private and points to `/board create`.
+Icons come from the [RuneScape Wiki](#item-icons). An icon the bot has not fetched yet, an icon the wiki has no file for, or a deleted upload shows as a dashed placeholder. A board larger than 12 rows or columns, or a picture that fails to draw, is shown as text instead: a grid plus one line per tile. If the board has no tiles, the reply is private and points to `/board create`.
 
 | Option | Meaning |
 | --- | --- |
@@ -533,7 +538,7 @@ Sends a bingo's board as a `.json` file in the [board JSON format](#board-json-f
 | `bingo` | The bingo. |
 ### `/tile set`
 
-Fills one cell of a board in a single command, for admins who know what they want. **Bingo admin** only, and the reply is private. Whatever the cell held before is replaced, and options you leave out take their defaults. Use `/tile edit` to change some values and keep the rest.
+Fills one cell of a board in a single command, for admins who know what they want. **Bingo admin** only, and the reply is private. Whatever the cell held before is replaced, and options you leave out take their defaults. Art chosen with `/tile art` stays if the cell keeps the same item or set, and goes back to the default icons if the drop changes. Use `/tile edit` to change some values and keep the rest.
 
 | Option | Meaning |
 | --- | --- |
@@ -543,6 +548,7 @@ Fills one cell of a board in a single command, for admins who know what they wan
 | `required_count` | How many drops are needed, 1 to 100000. Default 1. |
 | `mode` | For item sets only: **Total drops** (the default) or **Different items**. |
 | `label` | A short name for the tile, up to 100 characters. Default none. |
+| `detail` | A second, smaller line under the name, such as `Hard mode only`, up to 100 characters. Default none. |
 
 If the options match what the tile already has, nothing is changed and the reply says so.
 
@@ -562,8 +568,37 @@ Only the options you give change. Everything else stays as it was. In an empty c
 | `required_count` | How many drops are needed, 1 to 100000. |
 | `mode` | For item sets only. **Total drops** counts every matching drop. **Different items** counts each item of the set once, so it cannot ask for more than the set holds. A set tile keeps its mode when you edit something else. A single item is always counted in total. |
 | `label` | A short name for the tile, up to 100 characters. Give a blank label to remove it. |
+| `detail` | A second, smaller line under the name, up to 100 characters. Give a blank detail to remove it. |
 
 If the options match what the tile already has, nothing is changed and the reply says so.
+
+### `/tile art`
+
+Chooses the pictures one tile shows, in place of the icons of its item or set. **Bingo admin** only, and the reply is private. The cell must already hold a tile. Give exactly one of `file`, `image`, `icons` or `reset`.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `cell` | The cell, such as `R2 C3`. Suggestions list every cell with what it holds. |
+| `file` | An image to upload and show: PNG, JPEG, WebP or GIF (first frame), up to 25 MB and 8000 pixels on a side. |
+| `name` | With `file` only. The name to store the image under, up to 40 letters, digits, spaces, `-`, `_` or `.`. Default: the file's name without its extension. Uploading again under a name already used replaces that image on every tile that shows it. |
+| `image` | An image already uploaded to this server. Suggestions list them as you type. |
+| `icons` | Up to 5 RuneScape Wiki icon names separated by commas, such as `Bandos hilt, Zaros hilt`. Each is a wiki file name without `File:` and `.png`, so any icon on the wiki can be used, not only stored items. |
+| `reset` | Go back to the default icons. |
+
+Uploads are stored on the bot's disk in `UPLOAD_DIR`; the database only records each image's name and file. An image larger than 4096 pixels on its longest side is shrunk to fit. It is kept as PNG if any part of it is see-through, so cut-out art keeps its edges, and as JPEG otherwise. Each server can keep up to 100 images and 200 MB; replacing an image frees the old one. The wiki icon cache does not count toward this.
+
+### `/tile images`
+
+Lists the images uploaded to this server, with each one's size in pixels and megabytes and how much of the server's 100 images and 200 MB they use. **Bingo admin** only, and the reply is private.
+
+### `/tile delete_image`
+
+Deletes an uploaded image and its file, freeing its space. **Bingo admin** only, and the reply is private. Tiles that showed it draw a placeholder until they get other art, or until an image is uploaded again under the same name.
+
+| Option | Meaning |
+| --- | --- |
+| `name` | The image to delete. Suggestions list this server's images. |
 
 ### `/itemset list`
 
@@ -628,6 +663,7 @@ You need Rust (a recent stable toolchain), Docker, and a Discord application wit
    | `POLLER_REQUESTS_PER_10S` | Optional, default 5. The most requests the bot starts in any 10 seconds, 1 to 5. |
    | `ICONS_ENABLED` | Optional, default `true`. Set to `false` to draw board pictures without item icons and never contact the RuneScape Wiki. |
    | `ICON_CACHE_DIR` | Optional, default `cache/icons`. Where fetched item icons are kept. It is created if missing, and is git-ignored. |
+   | `UPLOAD_DIR` | Optional, default `uploads`. Where images uploaded with `/tile art` are kept, in a folder per server. It is created if missing, and is git-ignored. Back it up with the database: the database records each image, and the file is only here. |
 
    `.env` is git-ignored. Never commit it.
 
@@ -671,7 +707,7 @@ Board pictures show each item's inventory icon from the RuneScape Wiki, fetched 
 - At startup, and then once a day, the bot checks every stored item. It fetches icons it has never fetched, icons older than three weeks (so each is refreshed about once or twice a month), and names the wiki had no image for more than 12 hours ago.
 - Requests go one at a time with a short pause between them, identifying the bot as `RuneBingo/<version> wiki client`. A cold cache takes a few minutes to fill; each icon is about 1 KB.
 - A picture never waits more than 5 seconds for icons. Anything still missing is drawn as a placeholder, and the fetch carries on in the background.
-- An item whose wiki file is not named after it (`File:<item name>.png`) has no icon; it is logged and shows the placeholder.
+- An item whose wiki file is not named after it (`File:<item name>.png`) has no icon; it shows the placeholder. Give that tile the right wiki file with `/tile art icons:`, or upload an image with `/tile art file:`. The JSON preview suggests the closest wiki file.
 
 ## Development
 

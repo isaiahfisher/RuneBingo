@@ -70,6 +70,8 @@ mod tests {
             count_mode,
             required_count,
             label: None,
+            detail: None,
+            art: None,
         }
     }
 

@@ -1,6 +1,7 @@
 pub mod dates;
 pub mod fonts;
 pub mod icon_layout;
+pub mod images;
 pub mod layout;
 pub mod raster;
 pub mod service;

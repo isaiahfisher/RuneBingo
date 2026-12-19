@@ -1,10 +1,17 @@
 use serde::{Deserialize, Serialize};
 
-use crate::commands::tile::input::{cell_of, check_tile_values, new_tile_for, parse_cell};
+use crate::assets::clean_name;
+use crate::commands::tile::input::{
+    cell_of, check_tile_values, clean_detail, new_tile_for, parse_cell,
+};
 use crate::commands::tile::messages::cell_label;
 use crate::db::catalog::Catalog;
 use crate::db::count_mode::CountMode;
+use crate::db::tile_art::{ArtPiece, MAX_ART};
 use crate::db::tiles::{NewTile, Target, Tile};
+
+/// The longest wiki file name accepted as an icon.
+const MAX_ICON_NAME_CHARS: usize = 100;
 
 /// The only version of the board JSON format so far.
 pub const FORMAT_VERSION: u32 = 1;
@@ -24,6 +31,9 @@ pub struct BoardFile {
 }
 
 /// One tile of a [`BoardFile`]. Exactly one of `item` and `set` must be given.
+///
+/// `detail` is a second line under the name. `art` replaces the default pictures with up to five
+/// wiki icons (a plain name, such as `"Bandos hilt"`) or uploaded images (`{"image": "name"}`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TileSpec {
@@ -38,6 +48,37 @@ pub struct TileSpec {
     pub mode: Option<ModeSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art: Option<Vec<ArtSpec>>,
+}
+
+/// One picture in a tile's `art`: a wiki icon by name, written as a plain string or as
+/// `{"icon": "name"}`, or an uploaded image as `{"image": "name"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ArtSpec {
+    Icon(String),
+    Piece(ArtPiece),
+}
+
+impl ArtSpec {
+    /// The art piece this names.
+    fn piece(&self) -> ArtPiece {
+        match self {
+            ArtSpec::Icon(name) => ArtPiece::Icon(name.clone()),
+            ArtSpec::Piece(piece) => piece.clone(),
+        }
+    }
+
+    /// How a stored art piece is written: icons as plain names, images as `{"image": …}`.
+    fn of(piece: &ArtPiece) -> ArtSpec {
+        match piece {
+            ArtPiece::Icon(name) => ArtSpec::Icon(name.clone()),
+            ArtPiece::Image(_) => ArtSpec::Piece(piece.clone()),
+        }
+    }
 }
 
 /// How a set tile counts, spelt as in the JSON.
@@ -75,6 +116,8 @@ impl PlannedTile {
             count_mode: self.new.count_mode,
             required_count: self.new.required_count,
             label: self.new.label.clone(),
+            detail: self.new.detail.clone(),
+            art: self.new.art.clone(),
         }
     }
 }
@@ -177,8 +220,41 @@ fn plan_tile(
     }
     let (required_count, label) = check_tile_values(spec.count, spec.label.as_deref())?;
     let mode = spec.mode.map(CountMode::from).unwrap_or(CountMode::Total);
-    let new = new_tile_for(bingo_id, cell, &target, mode, required_count, label)?;
+    let mut new = new_tile_for(bingo_id, cell, &target, mode, required_count, label)?;
+    new.detail = spec
+        .detail
+        .as_deref()
+        .map(clean_detail)
+        .transpose()?
+        .flatten();
+    new.art = spec.art.as_deref().map(check_art).transpose()?;
     Ok(PlannedTile { new, target })
+}
+
+/// Checks a tile's `art`: one to [`MAX_ART`] pieces, icon names that are not blank, and image names
+/// an upload could have. Whether each exists is only known when the picture is drawn, so a missing
+/// one is a warning in the preview, not a problem here.
+fn check_art(art: &[ArtSpec]) -> Result<Vec<ArtPiece>, String> {
+    if art.is_empty() || art.len() > MAX_ART {
+        return Err(format!("`art` must list 1 to {MAX_ART} pictures."));
+    }
+    art.iter()
+        .map(|spec| match spec.piece() {
+            ArtPiece::Icon(name) => {
+                let name = name.trim().to_string();
+                if name.is_empty() || name.chars().count() > MAX_ICON_NAME_CHARS {
+                    Err(format!(
+                        "an icon in `art` must be a wiki file name of 1 to {MAX_ICON_NAME_CHARS} characters."
+                    ))
+                } else {
+                    Ok(ArtPiece::Icon(name))
+                }
+            }
+            ArtPiece::Image(name) => clean_name(&name)
+                .map(ArtPiece::Image)
+                .map_err(|message| format!("image \"{name}\" in `art`: {message}")),
+        })
+        .collect()
 }
 
 /// Normalises a typed name for matching: trimmed, inner spaces collapsed, lower case.
@@ -306,6 +382,11 @@ pub fn export(tiles: &[Tile]) -> String {
                     count: (tile.required_count != 1).then_some(i64::from(tile.required_count)),
                     mode: (tile.count_mode == CountMode::Distinct).then_some(ModeSpec::Distinct),
                     label: tile.label.clone(),
+                    detail: tile.detail.clone(),
+                    art: tile
+                        .art
+                        .as_ref()
+                        .map(|art| art.iter().map(ArtSpec::of).collect()),
                 }
             })
             .collect(),
@@ -491,8 +572,9 @@ mod tests {
     fn an_exported_board_reads_back_as_the_same_tiles() {
         let original = planned(
             r#"{"tiles": [
-                {"cell": "R1 C1", "item": "Glacor core", "label": "Frozen Core"},
-                {"cell": "R2 C3", "set": "GWD1 Hilts", "count": 4, "mode": "distinct"},
+                {"cell": "R1 C1", "item": "Glacor core", "label": "Frozen Core", "detail": "Hard mode"},
+                {"cell": "R2 C3", "set": "GWD1 Hilts", "count": 4, "mode": "distinct",
+                 "art": ["Bandos hilt", {"icon": "Zaros hilt"}, {"image": "Hilt banner"}]},
                 {"cell": "R3 C2", "item": "Ancient scale", "count": 100}
             ]}"#,
         )
@@ -506,6 +588,31 @@ mod tests {
         assert!(text.contains("\"version\": 1"));
         assert!(!text.contains("\"count\": 1,"));
         assert!(!text.contains("total"));
+        assert!(text.contains("\"Zaros hilt\""));
+        assert!(text.contains("\"image\": \"Hilt banner\""));
+    }
+
+    #[test]
+    fn art_and_detail_are_checked() {
+        let tiles = planned(
+            r#"{"tiles": [{"cell": "R1 C1", "item": "Glacor core", "detail": "  Hard   mode ",
+                "art": [" Glacor core ", {"image": "Frozen"}]}]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(tiles[0].new.detail.as_deref(), Some("Hard mode"));
+        assert_eq!(
+            tiles[0].new.art,
+            Some(vec![
+                ArtPiece::Icon("Glacor core".to_string()),
+                ArtPiece::Image("Frozen".to_string())
+            ])
+        );
+        let six = r#"{"tiles": [{"cell": "R1 C1", "item": "Glacor core", "art": ["a","b","c","d","e","f"]}]}"#;
+        assert!(problems(six)[0].contains("1 to 5 pictures"));
+        let bad =
+            r#"{"tiles": [{"cell": "R1 C1", "item": "Glacor core", "art": [{"image": "a/b"}]}]}"#;
+        assert!(problems(bad)[0].contains("image \"a/b\""));
     }
 
     #[test]
