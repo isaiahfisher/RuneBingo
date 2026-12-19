@@ -58,6 +58,7 @@ pub enum Shape {
         face: Face,
         size: f32,
         color: String,
+        halo: Option<String>,
     },
     Icon {
         art: ArtPiece,
@@ -435,6 +436,7 @@ fn text_shape(text: &str, style: &TextStyle, size: f32, x: f32, y: f32) -> Shape
         face: style.face,
         size,
         color: style.color.clone(),
+        halo: style.halo.clone(),
     }
 }
 

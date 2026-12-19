@@ -15,6 +15,7 @@ pub struct TextStyle {
     pub color: String,
     pub sizes: SizeRange,
     pub max_lines: usize,
+    pub halo: Option<String>,
 }
 
 /// How a box is drawn: fill, outline, corner radius and whether the outline is dashed.
@@ -141,6 +142,16 @@ impl Preset {
     }
 }
 
+/// How tiles are drawn over the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, poise::ChoiceParameter)]
+#[serde(rename_all = "lowercase")]
+pub enum TileStyle {
+    #[name = "Solid (filled boxes)"]
+    Solid,
+    #[name = "Outline (art shows through)"]
+    Outline,
+}
+
 /// A title font a theme can pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, poise::ChoiceParameter)]
 #[serde(rename_all = "lowercase")]
@@ -190,6 +201,8 @@ pub struct ThemeSettings {
     pub footer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_dates: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile_style: Option<TileStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<Colors>,
 }
@@ -284,6 +297,9 @@ pub fn is_color(text: &str) -> bool {
 
 /// Builds a theme's look from its settings: the preset, then every change on top.
 ///
+/// Tiles are drawn as outlines over a background image unless `tile_style` says `solid`;
+/// colours given in `colors` still win over the outline look.
+///
 /// Every problem is collected, each naming its field, so one reply can list everything to fix.
 /// Image names are only checked for their form; whether the server has them is known when a
 /// picture is drawn, and a missing one is simply left out.
@@ -327,6 +343,13 @@ pub fn resolve(settings: &ThemeSettings) -> Result<Theme, Vec<String>> {
     }
     if let Some(show) = settings.show_dates {
         theme.show_dates = show;
+    }
+    let outline = match settings.tile_style {
+        Some(style) => style == TileStyle::Outline,
+        None => theme.background_image.is_some(),
+    };
+    if outline {
+        theme.float_tiles();
     }
     if let Some(colors) = &settings.colors {
         apply_colors(&mut theme, colors, &mut problems);
@@ -433,6 +456,7 @@ fn text(face: Face, color: &str, max: f32, min: f32, max_lines: usize) -> TextSt
             step: 2.0,
         },
         max_lines,
+        halo: None,
     }
 }
 
@@ -485,6 +509,38 @@ impl Theme {
             icon_max_scale: 4.0,
             logo_max_height: 150.0,
             logo_max_width: 300.0,
+        }
+    }
+
+    /// Turns tiles into outlines floating over the background: no fills except a faint tint on
+    /// finished tiles, light borders, and light text with a dark halo so it reads over any art.
+    /// Badges stay solid.
+    pub fn float_tiles(&mut self) {
+        let halo = Some("rgba(0,0,0,0.85)".to_string());
+        self.cell.fill = "none".to_string();
+        self.cell.stroke = "rgba(255,255,255,0.85)".to_string();
+        self.cell.stroke_width = 3.0;
+        self.empty_cell.fill = "none".to_string();
+        self.empty_cell.stroke = "rgba(255,255,255,0.45)".to_string();
+        self.done_cell.fill = "rgba(59,165,92,0.22)".to_string();
+        self.done_cell.stroke = "#57F287".to_string();
+        self.done_cell.stroke_width = 4.0;
+        self.missing_icon.fill = "none".to_string();
+        self.missing_icon.stroke = "rgba(255,255,255,0.5)".to_string();
+        self.progress_track.fill = "rgba(0,0,0,0.55)".to_string();
+        self.progress_track.stroke = self.progress_track.fill.clone();
+        for (style, color) in [
+            (&mut self.title, None),
+            (&mut self.subtitle, Some("#F2F3F5")),
+            (&mut self.header, Some("#FFFFFF")),
+            (&mut self.cell_title, Some("#FFFFFF")),
+            (&mut self.cell_detail, Some("#E3E5E8")),
+            (&mut self.footer_text, Some("#F2F3F5")),
+        ] {
+            style.halo = halo.clone();
+            if let Some(color) = color {
+                style.color = color.to_string();
+            }
         }
     }
 
@@ -614,6 +670,27 @@ mod tests {
         ] {
             assert!(!is_color(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_background_floats_the_tiles_unless_solid_is_asked_for() {
+        let floating = resolve(&parse_settings(r#"{"background_image": "Sea"}"#).unwrap()).unwrap();
+        let solid = resolve(
+            &parse_settings(r#"{"background_image": "Sea", "tile_style": "solid"}"#).unwrap(),
+        )
+        .unwrap();
+        let chosen = resolve(
+            &parse_settings(r#"{"tile_style": "outline", "colors": {"cell": "rgba(0,0,0,0.3)"}}"#)
+                .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(floating.cell.fill, "none");
+        assert!(floating.header.halo.is_some());
+        assert_eq!(floating.badge, Theme::classic().badge);
+        assert_eq!(solid.cell, Theme::classic().cell);
+        assert_eq!(chosen.cell.fill, "rgba(0,0,0,0.3)");
+        assert!(chosen.cell_title.halo.is_some());
     }
 
     #[test]

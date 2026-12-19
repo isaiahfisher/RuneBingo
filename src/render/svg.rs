@@ -37,6 +37,12 @@ const PARCHMENT_FILTERS: &str = concat!(
     r#"</filter>"#,
 );
 
+/// How thick a text halo is, as a share of the text size.
+const HALO_WIDTH: f32 = 0.16;
+
+/// The thickest a text halo gets, so large titles keep their shape.
+const MAX_HALO: f32 = 7.0;
+
 /// Darkened edges, used by both textures.
 const VIGNETTE: &str = concat!(
     r#"<radialGradient id="vignette" cx="50%" cy="50%" r="72%">"#,
@@ -125,10 +131,21 @@ pub fn to_svg(scene: &Scene) -> (String, Vec<ArtPiece>) {
                 face,
                 size,
                 color,
+                halo,
             } => {
+                let outline = halo
+                    .as_deref()
+                    .map(|halo| {
+                        format!(
+                            r#" stroke="{}" stroke-width="{:.1}" stroke-linejoin="round" paint-order="stroke""#,
+                            escape(halo),
+                            (size * HALO_WIDTH).clamp(2.0, MAX_HALO)
+                        )
+                    })
+                    .unwrap_or_default();
                 let _ = write!(
                     out,
-                    r#"<text x="{x:.1}" y="{y:.1}" font-family="{}" font-weight="{}" font-size="{size:.1}" fill="{}" text-anchor="middle">{}</text>"#,
+                    r#"<text x="{x:.1}" y="{y:.1}" font-family="{}" font-weight="{}" font-size="{size:.1}" fill="{}"{outline} text-anchor="middle">{}</text>"#,
                     face.family(),
                     face.weight(),
                     escape(color),
@@ -204,6 +221,7 @@ mod tests {
             face: Face::Bold,
             size: 10.0,
             color: "#FFF".to_string(),
+            halo: None,
         }]));
         assert!(!svg.contains("<image"));
         assert!(svg.contains("&lt;/text&gt;"));

@@ -13,7 +13,8 @@ use crate::db::catalog;
 use crate::db::themes::{self, SERVER_THEMES, SaveOutcome, ThemeRow};
 use crate::db::tiles;
 use crate::render::theme::{
-    FontChoice, LogoPosition, Preset, ThemeSettings, parse_settings, resolve, settings_json,
+    FontChoice, LogoPosition, Preset, ThemeSettings, TileStyle, parse_settings, resolve,
+    settings_json,
 };
 use crate::state::{Context, Error};
 
@@ -56,6 +57,7 @@ pub struct QuickOptions {
     pub logo_position: Option<LogoPosition>,
     pub footer: Option<String>,
     pub show_dates: Option<bool>,
+    pub tile_style: Option<TileStyle>,
 }
 
 /// Puts the quick options over theme settings. An empty `background`, `logo` or `footer`, or one
@@ -93,6 +95,9 @@ pub fn apply_quick(mut settings: ThemeSettings, quick: QuickOptions) -> ThemeSet
     if quick.show_dates.is_some() {
         settings.show_dates = quick.show_dates;
     }
+    if quick.tile_style.is_some() {
+        settings.tile_style = quick.tile_style;
+    }
     settings
 }
 
@@ -119,11 +124,11 @@ fn theme_line(row: &ThemeRow) -> String {
         .ok()
         .and_then(|settings| settings.base);
     match (row.is_global(), base) {
-        (true, _) => format!("â€¢ **{}**", row.name),
+        (true, _) => format!("• **{}**", row.name),
         (false, Some(base)) if base.name() != row.name.to_lowercase() => {
-            format!("â€¢ **{}** Â· based on {}", row.name, base.name())
+            format!("• **{}** · based on {}", row.name, base.name())
         }
-        (false, _) => format!("â€¢ **{}**", row.name),
+        (false, _) => format!("• **{}**", row.name),
     }
 }
 
@@ -389,10 +394,10 @@ pub async fn preview(
 ///
 /// Changing a theme keeps what you leave out; give `json` or `json_file` to start over from that
 /// JSON instead. Quick options go on top: `base` (a bot theme to start from), `title_font`,
-/// `background` and `logo` (images uploaded with `/theme upload`), `logo_position`, `footer` and
-/// `show_dates`. Type `none` to remove a background, logo or footer. Give `bingo` to see the result
-/// on its board. See `/theme show` for the JSON fields. Each server can keep 25 themes. The reply
-/// is private.
+/// `background` and `logo` (images uploaded with `/theme upload`), `logo_position`, `footer`,
+/// `show_dates` and `tile_style`. Type `none` to remove a background, logo or footer. Give `bingo`
+/// to see the result on its board. See `/theme show` for the JSON fields. Each server can keep 25
+/// themes. The reply is private.
 #[poise::command(
     slash_command,
     guild_only,
@@ -417,6 +422,8 @@ pub async fn save(
     #[description = "Where the logo sits"] logo_position: Option<LogoPosition>,
     #[description = "A line under the board, such as who hosts it, or none"] footer: Option<String>,
     #[description = "Show the bingo's dates under the title"] show_dates: Option<bool>,
+    #[description = "Solid boxes, or outlines over the background (default with a background)"]
+    tile_style: Option<TileStyle>,
     #[description = "A bingo to preview the theme on"]
     #[autocomplete = "autocomplete_bingo_name"]
     bingo: Option<String>,
@@ -465,6 +472,7 @@ pub async fn save(
             logo_position,
             footer,
             show_dates,
+            tile_style,
         },
     );
     let look = match resolve(&settings) {
@@ -476,7 +484,7 @@ pub async fn save(
                     "The theme was not saved. Fix these first:\n{}",
                     problems
                         .iter()
-                        .map(|problem| format!("â€¢ {problem}"))
+                        .map(|problem| format!("• {problem}"))
                         .collect::<Vec<_>>()
                         .join("\n")
                 ),
@@ -515,7 +523,7 @@ pub async fn save(
     };
     for missing in absent {
         text.push_str(&format!(
-            "\nâš ï¸ This server has no image named **{missing}** yet, so it is left out. Upload it with `/theme upload name:{missing}`."
+            "\n⚠️ This server has no image named **{missing}** yet, so it is left out. Upload it with `/theme upload name:{missing}`."
         ));
     }
     text.push_str("\nUse it with `/theme use`.");
@@ -560,9 +568,9 @@ pub async fn show(
 
 /// Every field theme JSON can set, for `/theme show` and the help.
 pub const THEME_FIELDS: &str = "**Fields** (all optional)\n\
-    `base`: classic, parchment, panels or pirate Â· `title_font`: inter, anton, cinzel, pirata or playfair\n\
-    `background_image`, `logo`: names of images uploaded with `/theme upload` Â· `logo_position`: top_left, top_right, top, bottom_left or bottom_right\n\
-    `footer`: up to 120 characters Â· `show_dates`: true or false\n\
+    `base`: classic, parchment, panels or pirate · `title_font`: inter, anton, cinzel, pirata or playfair\n\
+    `background_image`, `logo`: names of images uploaded with `/theme upload` · `logo_position`: top_left, top_right, top, bottom_left or bottom_right\n\
+    `footer`: up to 120 characters · `show_dates`: true or false · `tile_style`: solid or outline (default outline with a background image)\n\
     `colors`: any of `background`, `title`, `subtitle`, `headers`, `cell`, `cell_border`, `empty_cell`, `cell_text`, `detail`, `badge`, `badge_text`, `done`, `done_border`, `progress`, `footer`, each like `#1E1F22` or `rgba(0, 0, 0, 0.6)`";
 
 /// Deletes one of this server's themes. Bingos using it go back to the classic look.
@@ -686,12 +694,12 @@ mod tests {
 
         assert_eq!(
             theme_line(&row(None, "parchment", r#"{"base":"parchment"}"#)),
-            "â€¢ **parchment**"
+            "• **parchment**"
         );
         assert_eq!(
             theme_line(&row(Some(1), "Black Sails", r#"{"base":"pirate"}"#)),
-            "â€¢ **Black Sails** Â· based on pirate"
+            "• **Black Sails** · based on pirate"
         );
-        assert_eq!(theme_line(&row(Some(1), "Plain", "{}")), "â€¢ **Plain**");
+        assert_eq!(theme_line(&row(Some(1), "Plain", "{}")), "• **Plain**");
     }
 }

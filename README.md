@@ -631,6 +631,7 @@ Makes a theme for this server, or changes one. When changing a theme, what you l
 | `logo_position` | Top left (default), top right, above the title, bottom left or bottom right. |
 | `footer` | A line of up to 120 characters under the board, such as who hosts it. Type `none` to remove it. |
 | `show_dates` | Whether the bingo's dates appear under the title. |
+| `tile_style` | `Solid` (filled boxes) or `Outline` (tiles float over the background as outlines, with light text outlined in black so it reads over any art). The default is outline when the theme has a background image, and solid otherwise. |
 | `bingo` | A bingo to preview the result on. |
 
 A background or logo this server has no image for is allowed and left out of pictures, with a warning, so a theme can be saved before its images are uploaded. Changing a theme changes every bingo using it.
@@ -646,6 +647,7 @@ Theme JSON uses the same fields, every one optional, and refuses fields it does 
   "logo_position": "top_left",
   "footer": "Hosted by Black Sails",
   "show_dates": true,
+  "tile_style": "outline",
   "colors": { "cell": "rgba(20, 14, 8, 0.75)", "badge": "#9E2B22" }
 }
 ```
