@@ -95,6 +95,7 @@ pub struct Theme {
     pub max_cell: f32,
     pub grid_width: f32,
     pub icon_max_scale: f32,
+    pub icon_shadow: bool,
     pub logo_max_height: f32,
     pub logo_max_width: f32,
 }
@@ -524,24 +525,26 @@ impl Theme {
             max_cell: 300.0,
             grid_width: 1400.0,
             icon_max_scale: 4.0,
+            icon_shadow: false,
             logo_max_height: 150.0,
             logo_max_width: 300.0,
         }
     }
 
-    /// Turns tiles into outlines floating over the background: no fills except a faint tint on
-    /// finished tiles, light borders, and light text with a dark halo so it reads over any art.
-    /// Badges stay solid.
+    /// Turns tiles into see-through panels floating over the background: a dark translucent fill
+    /// that lets the art show while giving icons and text a calm surface, soft light borders, a
+    /// shadow under each icon, and light text with a dark halo. Badges stay solid.
     pub fn float_tiles(&mut self) {
         let halo = Some("rgba(0,0,0,0.85)".to_string());
-        self.cell.fill = "none".to_string();
-        self.cell.stroke = "rgba(255,255,255,0.85)".to_string();
-        self.cell.stroke_width = 3.0;
-        self.empty_cell.fill = "none".to_string();
-        self.empty_cell.stroke = "rgba(255,255,255,0.45)".to_string();
-        self.done_cell.fill = "rgba(59,165,92,0.22)".to_string();
+        self.cell.fill = "rgba(12,10,18,0.55)".to_string();
+        self.cell.stroke = "rgba(255,255,255,0.30)".to_string();
+        self.cell.stroke_width = 2.0;
+        self.empty_cell.fill = "rgba(12,10,18,0.28)".to_string();
+        self.empty_cell.stroke = "rgba(255,255,255,0.30)".to_string();
+        self.done_cell.fill = "rgba(24,84,46,0.62)".to_string();
         self.done_cell.stroke = "#57F287".to_string();
-        self.done_cell.stroke_width = 4.0;
+        self.done_cell.stroke_width = 3.0;
+        self.icon_shadow = true;
         self.missing_icon.fill = "none".to_string();
         self.missing_icon.stroke = "rgba(255,255,255,0.5)".to_string();
         self.progress_track.fill = "rgba(0,0,0,0.55)".to_string();
@@ -702,7 +705,9 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(floating.cell.fill, "none");
+        assert!(floating.cell.fill.starts_with("rgba("));
+        assert!(floating.icon_shadow);
+        assert!(!solid.icon_shadow);
         assert!(floating.header.halo.is_some());
         assert_eq!(floating.badge, Theme::classic().badge);
         assert_eq!(solid.cell, Theme::classic().cell);

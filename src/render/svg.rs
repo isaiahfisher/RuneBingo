@@ -37,6 +37,13 @@ const PARCHMENT_FILTERS: &str = concat!(
     r#"</filter>"#,
 );
 
+/// A soft dark shadow under icons, so they stand out from busy background art.
+const ICON_SHADOW: &str = concat!(
+    r#"<defs><filter id="icon-shadow" x="-30%" y="-30%" width="160%" height="160%">"#,
+    r##"<feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#000000" flood-opacity="0.85"/>"##,
+    r#"</filter></defs>"#,
+);
+
 /// How thick a text halo is, as a share of the text size.
 const HALO_WIDTH: f32 = 0.16;
 
@@ -103,6 +110,13 @@ pub fn to_svg(scene: &Scene) -> (String, Vec<ArtPiece>) {
             );
         }
     }
+    if scene
+        .shapes
+        .iter()
+        .any(|shape| matches!(shape, Shape::Icon { shadow: true, .. }))
+    {
+        out.push_str(ICON_SHADOW);
+    }
     for shape in &scene.shapes {
         match shape {
             Shape::Box { rect, style } => {
@@ -152,7 +166,12 @@ pub fn to_svg(scene: &Scene) -> (String, Vec<ArtPiece>) {
                     escape(text)
                 );
             }
-            Shape::Icon { art, rect, smooth } => {
+            Shape::Icon {
+                art,
+                rect,
+                smooth,
+                shadow,
+            } => {
                 let index = match icons.iter().position(|known| known == art) {
                     Some(index) => index,
                     None => {
@@ -165,9 +184,14 @@ pub fn to_svg(scene: &Scene) -> (String, Vec<ArtPiece>) {
                 } else {
                     "optimizeSpeed"
                 };
+                let filter = if *shadow {
+                    r##" filter="url(#icon-shadow)""##
+                } else {
+                    ""
+                };
                 let _ = write!(
                     out,
-                    r#"<image x="{:.0}" y="{:.0}" width="{:.0}" height="{:.0}" image-rendering="{rendering}" preserveAspectRatio="none" xlink:href="{ICON_HREF}{index}"/>"#,
+                    r#"<image x="{:.0}" y="{:.0}" width="{:.0}" height="{:.0}" image-rendering="{rendering}" preserveAspectRatio="none"{filter} xlink:href="{ICON_HREF}{index}"/>"#,
                     rect.x, rect.y, rect.width, rect.height
                 );
             }
@@ -198,6 +222,7 @@ mod tests {
         Shape::Icon {
             art: ArtPiece::Icon(name.to_string()),
             smooth: false,
+            shadow: false,
             rect: Rect {
                 x: 1.0,
                 y: 2.0,
@@ -256,6 +281,20 @@ mod tests {
         assert_eq!(pieces[1], ArtPiece::Icon("A".to_string()));
         assert!(dark_svg.contains("url(#vignette)"));
         assert!(!dark_svg.contains("feTurbulence"));
+    }
+
+    #[test]
+    fn only_shadowed_icons_get_the_shadow_filter() {
+        let (plain, _) = to_svg(&scene(vec![icon("A")]));
+        let mut shadowed = icon("B");
+        if let Shape::Icon { shadow, .. } = &mut shadowed {
+            *shadow = true;
+        }
+        let (lifted, _) = to_svg(&scene(vec![icon("A"), shadowed]));
+
+        assert!(!plain.contains("icon-shadow"));
+        assert_eq!(lifted.matches("url(#icon-shadow)").count(), 1);
+        assert!(lifted.contains("feDropShadow"));
     }
 
     #[test]

@@ -72,6 +72,7 @@ pub enum Shape {
         art: ArtPiece,
         rect: Rect,
         smooth: bool,
+        shadow: bool,
     },
 }
 
@@ -462,6 +463,7 @@ fn push_cell(
                 art: piece.clone(),
                 rect: placed,
                 smooth: !pixel_art,
+                shadow: theme.icon_shadow,
             });
         } else {
             shapes.push(Shape::Box {
@@ -521,6 +523,7 @@ fn logo_shape(piece: &ArtPiece, x: f32, y: f32, width: f32, height: f32) -> Shap
             height: height.round(),
         },
         smooth: true,
+        shadow: false,
     }
 }
 
@@ -775,7 +778,9 @@ pub mod tests {
             .shapes
             .iter()
             .filter_map(|shape| match shape {
-                Shape::Icon { art, smooth, rect } => Some((art, *smooth, rect.width)),
+                Shape::Icon {
+                    art, smooth, rect, ..
+                } => Some((art, *smooth, rect.width)),
                 _ => None,
             })
             .collect();
@@ -815,7 +820,9 @@ pub mod tests {
         .unwrap();
 
         let logo = scene.shapes.iter().find_map(|shape| match shape {
-            Shape::Icon { art, rect, smooth } if art.name() == "Crest" => Some((*rect, *smooth)),
+            Shape::Icon {
+                art, rect, smooth, ..
+            } if art.name() == "Crest" => Some((*rect, *smooth)),
             _ => None,
         });
         let (rect, smooth) = logo.unwrap();
