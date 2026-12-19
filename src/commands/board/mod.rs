@@ -3,7 +3,7 @@ mod grid;
 mod import;
 pub(crate) mod json;
 mod picker;
-mod picture;
+pub(crate) mod picture;
 pub(crate) mod status;
 mod wizard;
 

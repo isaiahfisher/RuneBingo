@@ -37,7 +37,7 @@ fn overview(group: &str) -> &'static str {
         }
         "board" => {
             "The board is a grid of tiles. Each tile asks a team to collect a number of drops of one item, or from an item set, either in total or as different items. Every completed tile is worth 1 point, plus any ruleset bonuses.\n\n\
-             Admins build the board with `/board create` (or carry on with `/board edit`), or fill single cells with `/tile`. Everyone can see the board as a picture with `/board show`, with item icons from the RuneScape Wiki and a badge giving each tile's count, and a team's progress with `/board status`."
+             Admins build the board with `/board create` (or carry on with `/board edit`), or fill single cells with `/tile`. Everyone can see the board as a picture with `/board show`, with item icons from the RuneScape Wiki and a badge giving each tile's count, and a team's progress with `/board status`, which marks done tiles in green and shows progress such as `37/100` on the rest."
         }
         "tile" => {
             "Power-user commands for changing one cell of a board without opening the board editor. `/tile set` fills a cell in one go, replacing what was there. `/tile edit` changes only the options you give and keeps the rest. Both are for bingo admins."

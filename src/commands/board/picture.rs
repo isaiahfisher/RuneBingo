@@ -5,7 +5,7 @@ use crate::commands::common::plural;
 use crate::db::bingos::Bingo;
 use crate::db::catalog::Catalog;
 use crate::db::tiles::Tile;
-use crate::render::view::board_view;
+use crate::render::view::{BoardView, CellStatus, board_view, with_status};
 use crate::state::Context;
 
 /// The longest alt text Discord accepts for an attachment.
@@ -42,18 +42,51 @@ pub fn file_name(bingo_name: &str, extension: &str) -> String {
 /// how full the board is, and each tile's cell and what it asks for.
 pub fn alt_text(bingo: &Bingo, tiles: &[Tile]) -> String {
     let cells = i64::from(bingo.board_rows.max(0)) * i64::from(bingo.board_columns.max(0));
-    let mut text = format!(
+    let header = format!(
         "Bingo board for {}: {} of {} filled.",
         bingo.name,
         plural(tiles.len() as i64, "tile"),
         plural(cells, "cell")
     );
-    for tile in tiles {
+    let lines = tiles.iter().map(|tile| {
         let name = tile.label.as_deref().unwrap_or(tile.target.name());
-        let line = format!(" R{} C{}: {name}.", tile.row + 1, tile.column + 1);
-        if text.chars().count() + line.chars().count() > MAX_ALT_TEXT {
+        format!("R{} C{}: {name}.", tile.row + 1, tile.column + 1)
+    });
+    capped(header, lines)
+}
+
+/// The alt text of a team's progress picture: the summary, then each tile's cell, name and
+/// progress, such as `R1 C2: GWD1 Hilts, 1 of 4.`. `tiles` and `progress` line up.
+pub fn status_alt_text(
+    bingo: &Bingo,
+    summary: &str,
+    tiles: &[Tile],
+    progress: &[(i32, i32, bool)],
+) -> String {
+    let header = format!("Bingo board for {}, {summary}.", bingo.name);
+    let lines = tiles
+        .iter()
+        .zip(progress)
+        .map(|(tile, (have, required, done))| {
+            let name = tile.label.as_deref().unwrap_or(tile.target.name());
+            let state = if *done {
+                "done".to_string()
+            } else {
+                format!("{have} of {required}")
+            };
+            format!("R{} C{}: {name}, {state}.", tile.row + 1, tile.column + 1)
+        });
+    capped(header, lines)
+}
+
+/// Joins `header` and as many whole `lines` as fit in Discord's alt text limit.
+fn capped(header: String, lines: impl Iterator<Item = String>) -> String {
+    let mut text = header;
+    for line in lines {
+        if text.chars().count() + line.chars().count() + 1 > MAX_ALT_TEXT {
             break;
         }
+        text.push(' ');
         text.push_str(&line);
     }
     text
@@ -67,12 +100,42 @@ pub async fn board_picture(
     tiles: &[Tile],
     catalog: &Catalog,
 ) -> Option<CreateAttachment> {
-    let view = board_view(bingo, tiles, catalog);
+    draw(
+        ctx,
+        bingo,
+        board_view(bingo, tiles, catalog),
+        alt_text(bingo, tiles),
+    )
+    .await
+}
+
+/// Draws a team's progress on a board as an attachment: done tiles marked, the rest with their
+/// progress, and `summary` under the title. Returns `None` when it cannot be drawn.
+pub async fn status_picture(
+    ctx: Context<'_>,
+    bingo: &Bingo,
+    tiles: &[Tile],
+    catalog: &Catalog,
+    summary: String,
+    statuses: &[CellStatus],
+    alt: String,
+) -> Option<CreateAttachment> {
+    let view = with_status(board_view(bingo, tiles, catalog), summary, statuses);
+    draw(ctx, bingo, view, alt).await
+}
+
+/// Renders a view as a PNG attachment named after the bingo, logging and returning `None` on
+/// failure.
+async fn draw(
+    ctx: Context<'_>,
+    bingo: &Bingo,
+    view: BoardView,
+    alt: String,
+) -> Option<CreateAttachment> {
     match ctx.data().renderer.render(view).await {
-        Ok(png) => Some(
-            CreateAttachment::bytes(png, file_name(&bingo.name, "png"))
-                .description(alt_text(bingo, tiles)),
-        ),
+        Ok(png) => {
+            Some(CreateAttachment::bytes(png, file_name(&bingo.name, "png")).description(alt))
+        }
         Err(error) => {
             tracing::warn!(%error, bingo = bingo.id, "failed to draw a board picture");
             None
@@ -136,6 +199,24 @@ mod tests {
         assert_eq!(
             text,
             "Bingo board for Black Sails: 2 tiles of 25 cells filled. R1 C1: Frozen Core. R5 C5: Vorkath's spike."
+        );
+    }
+
+    #[test]
+    fn status_alt_text_gives_each_tiles_progress() {
+        let text = status_alt_text(
+            &bingo(),
+            "team Red, 1 point",
+            &[
+                tile(0, 0, "Glacor core", None),
+                tile(0, 1, "Ancient scale", None),
+            ],
+            &[(1, 1, true), (37, 100, false)],
+        );
+
+        assert_eq!(
+            text,
+            "Bingo board for Black Sails, team Red, 1 point. R1 C1: Glacor core, done. R1 C2: Ancient scale, 37 of 100."
         );
     }
 

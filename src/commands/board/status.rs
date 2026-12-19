@@ -2,12 +2,14 @@ use poise::serenity_prelude as serenity;
 use serenity::{CreateEmbed, CreateEmbedFooter};
 
 use crate::commands::board::grid::render_grid;
+use crate::commands::board::picture::{status_alt_text, status_picture};
 use crate::commands::common::{
     author_id, autocomplete_bingo_name, find_bingo_or_reply, plural, reply_private,
 };
 use crate::commands::team::{autocomplete_team_name, find_team_or_reply};
 use crate::commands::tile::messages::cell_label;
-use crate::db::{participants, scoring as score_data, teams};
+use crate::db::{catalog, participants, scoring as score_data, teams};
+use crate::render::view::{CellState, CellStatus};
 use crate::scoring::progress::TileProgress;
 use crate::scoring::{self, AwardKind, Board, BoardTile, ScoringInput, Standings, TeamStanding};
 use crate::state::{Context, Error};
@@ -93,8 +95,29 @@ pub fn bonus_line(standing: &TeamStanding) -> Option<String> {
     (!bonuses.is_empty()).then(|| format!("Bonuses: {}", bonuses.join(" · ")))
 }
 
-/// The text of `/board status`: the grid when it fits, the score and bonuses, the team's banked
-/// drops waiting for a claim, then a line per tile.
+/// The score, bonuses and banked drops of a team, one per line.
+fn summary_text(
+    board: &Board,
+    standing: &TeamStanding,
+    team_count: usize,
+    banked: usize,
+) -> String {
+    let mut text = score_line(standing, board.tiles.len(), team_count);
+    if let Some(bonuses) = bonus_line(standing) {
+        text.push('\n');
+        text.push_str(&bonuses);
+    }
+    if banked > 0 {
+        text.push_str(&format!(
+            "\n{} waiting for `/drop claim`, each fits more than one tile",
+            plural(banked as i64, "banked drop")
+        ));
+    }
+    text
+}
+
+/// The text of `/board status` when the picture cannot be drawn: the grid when it fits, the
+/// summary, then a line per tile.
 ///
 /// The tile lines are cut off with a count of the ones left out so the text stays under
 /// Discord's embed limit.
@@ -111,21 +134,45 @@ pub fn status_text(
     )
     .map(|grid| format!("{grid}\n"))
     .unwrap_or_default();
-    text.push_str(&score_line(standing, board.tiles.len(), team_count));
-    if let Some(bonuses) = bonus_line(standing) {
-        text.push('\n');
-        text.push_str(&bonuses);
-    }
-    if banked > 0 {
-        text.push_str(&format!(
-            "\n{} waiting for `/drop claim`, each fits more than one tile",
-            plural(banked as i64, "banked drop")
-        ));
-    }
+    text.push_str(&summary_text(board, standing, team_count, banked));
     text.push_str("\n\n");
+    push_tile_lines(&mut text, board.tiles.iter().zip(&standing.progress));
+    text.trim_end().to_string()
+}
 
+/// The text under a team's progress picture: the summary, then a line for each tile someone has
+/// contributed to, naming them. Tiles nobody has a drop for are only in the picture.
+pub fn picture_text(
+    board: &Board,
+    standing: &TeamStanding,
+    team_count: usize,
+    banked: usize,
+) -> String {
+    let mut text = summary_text(board, standing, team_count, banked);
+    let contributed: Vec<(&BoardTile, &TileProgress)> = board
+        .tiles
+        .iter()
+        .zip(&standing.progress)
+        .filter(|(_, progress)| !progress.players.is_empty())
+        .collect();
+    if contributed.is_empty() {
+        text.push_str("\n\nNo drops recorded for this team yet.");
+    } else {
+        text.push_str("\n\n**Contributions**\n");
+        push_tile_lines(&mut text, contributed.into_iter());
+    }
+    text.trim_end().to_string()
+}
+
+/// Appends a progress line per tile while it fits Discord's embed limit, then a count of any
+/// left out.
+fn push_tile_lines<'a>(
+    text: &mut String,
+    tiles: impl ExactSizeIterator<Item = (&'a BoardTile, &'a TileProgress)>,
+) {
+    let total = tiles.len();
     let mut shown = 0;
-    for (tile, progress) in board.tiles.iter().zip(&standing.progress) {
+    for (tile, progress) in tiles {
         let line = progress_line(tile, progress);
         if text.chars().count() + line.chars().count() + 1 > MAX_DESCRIPTION_CHARS {
             break;
@@ -134,10 +181,45 @@ pub fn status_text(
         text.push('\n');
         shown += 1;
     }
-    if shown < board.tiles.len() {
-        text.push_str(&format!("…and {} more", board.tiles.len() - shown));
+    if shown < total {
+        text.push_str(&format!("…and {} more", total - shown));
     }
-    text.trim_end().to_string()
+}
+
+/// The line under the title of a team's progress picture: team, points, tiles done and rank.
+fn picture_summary(
+    team: &str,
+    standing: &TeamStanding,
+    tile_count: usize,
+    team_count: usize,
+) -> String {
+    format!(
+        "{team} · {} · {} of {tile_count} done · rank {} of {team_count}",
+        plural(standing.points, "point"),
+        standing.tiles_done,
+        standing.rank
+    )
+}
+
+/// Each tile's state for the picture, in board order.
+fn cell_statuses(board: &Board, standing: &TeamStanding) -> Vec<CellStatus> {
+    board
+        .tiles
+        .iter()
+        .zip(&standing.progress)
+        .map(|(tile, progress)| CellStatus {
+            row: tile.tile.row.max(0) as usize,
+            column: tile.tile.column.max(0) as usize,
+            state: if progress.is_done() {
+                CellState::Done
+            } else {
+                CellState::Open {
+                    have: progress.have,
+                    required: progress.required,
+                }
+            },
+        })
+        .collect()
 }
 
 /// How many of a team's drops are banked waiting for a claim.
@@ -149,11 +231,13 @@ pub fn banked_for_team(input: &ScoringInput, standings: &Standings, team_id: i64
         .count()
 }
 
-/// Shows a team's board: which tiles are done, progress on the rest, and the team's score.
+/// Shows a team's board as a picture: which tiles are done, progress on the rest, and the score.
 ///
-/// Each tile line also names who contributed, and the score line gives the team's rank. Without
-/// `team`, shows the team of the person running it. Every completed tile is worth one
-/// point, and drops recorded before a player was removed still count.
+/// Done tiles are outlined in green; the others show how many drops they have, such as `37/100`,
+/// with a bar once they have any. Below the picture are the team's rank, bonuses, banked drops and
+/// who contributed to each tile. Without `team`, shows the team of the person running it. Every
+/// completed tile is worth one point, and drops recorded before a player was removed still count.
+/// If the picture cannot be drawn, the board is shown as text.
 #[poise::command(slash_command, guild_only)]
 pub async fn status(
     ctx: Context<'_>,
@@ -214,18 +298,49 @@ pub async fn status(
         .await;
     };
 
+    ctx.defer().await?;
+    let team_count = standings.teams.len();
+    let banked = banked_for_team(&input, &standings, team.id);
+    let tiles: Vec<_> = input
+        .board
+        .tiles
+        .iter()
+        .map(|tile| tile.tile.clone())
+        .collect();
+    let summary = picture_summary(&team.name, standing, tiles.len(), team_count);
+    let progress: Vec<(i32, i32, bool)> = standing
+        .progress
+        .iter()
+        .map(|progress| (progress.have, progress.required, progress.is_done()))
+        .collect();
+    let alt = status_alt_text(&bingo, &summary, &tiles, &progress);
+    let catalog = catalog::load(pool).await?;
+    let picture = status_picture(
+        ctx,
+        &bingo,
+        &tiles,
+        &catalog,
+        summary,
+        &cell_statuses(&input.board, standing),
+        alt,
+    )
+    .await;
+
+    let description = match picture {
+        Some(_) => picture_text(&input.board, standing, team_count, banked),
+        None => status_text(&input.board, standing, team_count, banked),
+    };
     let embed = CreateEmbed::new()
         .title(format!("{} · {}", bingo.name, team.name))
-        .description(status_text(
-            &input.board,
-            standing,
-            standings.teams.len(),
-            banked_for_team(&input, &standings, team.id),
-        ))
+        .description(description)
         .footer(CreateEmbedFooter::new(
             "Each completed tile is worth 1 point, plus any ruleset bonuses",
         ));
-    ctx.send(poise::CreateReply::default().embed(embed)).await?;
+    let mut reply = poise::CreateReply::default().embed(embed);
+    if let Some(file) = picture {
+        reply = reply.attachment(file);
+    }
+    ctx.send(reply).await?;
     Ok(())
 }
 
@@ -316,6 +431,43 @@ mod tests {
         assert!(text.contains("**1 point** · 1 of 2 tiles done · rank 1 of 2"));
         assert!(text.contains("`R1 C1` ✅ **Core** · 1/1 · Sharkina"));
         assert!(text.contains("`R1 C2` ⬜ **Item 101** · 0/1"));
+    }
+
+    #[test]
+    fn the_picture_text_lists_only_tiles_with_contributors() {
+        let (board, teams) = scored();
+
+        let red = picture_text(&board, &teams[0], 2, 0);
+        let blue = picture_text(&board, &teams[1], 2, 0);
+
+        assert!(red.contains("**Contributions**\n`R1 C1` ✅ **Core** · 1/1 · Sharkina"));
+        assert!(!red.contains("Item 101"));
+        assert!(blue.ends_with("No drops recorded for this team yet."));
+    }
+
+    #[test]
+    fn cells_are_done_or_open_with_their_counts() {
+        let (board, teams) = scored();
+
+        let states: Vec<CellState> = cell_statuses(&board, &teams[0])
+            .into_iter()
+            .map(|status| status.state)
+            .collect();
+
+        assert_eq!(
+            states,
+            [
+                CellState::Done,
+                CellState::Open {
+                    have: 0,
+                    required: 1
+                }
+            ]
+        );
+        assert_eq!(
+            picture_summary("Red", &teams[0], 2, 2),
+            "Red · 1 point · 1 of 2 done · rank 1 of 2"
+        );
     }
 
     #[test]

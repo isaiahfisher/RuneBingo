@@ -4,7 +4,7 @@ use crate::render::fonts::Face;
 use crate::render::icon_layout::arrange;
 use crate::render::text::{FittedText, Measure, fit};
 use crate::render::theme::{BoxStyle, TextStyle, Theme};
-use crate::render::view::BoardView;
+use crate::render::view::{BoardView, CellState, CellView};
 
 /// The most rows or columns drawn as a picture. Larger boards are shown as text.
 pub const MAX_SIDE: usize = 12;
@@ -14,6 +14,9 @@ const ASCENT: f32 = 0.9;
 
 /// The distance between baselines, as a share of the font size.
 const LINE_HEIGHT: f32 = 1.2;
+
+/// The height of the progress bar along the bottom of an open cell.
+const PROGRESS_BAR: f32 = 6.0;
 
 /// The native size assumed for an icon that is not available yet.
 const MISSING_ICON: (f32, f32) = (32.0, 32.0);
@@ -103,7 +106,7 @@ pub fn layout(
     let text_width = width - theme.margin * 2.0;
     let title = fit_style(measure, &view.title, &theme.title, text_width);
     top = push_lines(&mut shapes, &title, &theme.title, width / 2.0, top);
-    if let Some(subtitle) = &view.subtitle {
+    for subtitle in &view.subtitles {
         top += theme.subtitle.sizes.max * 0.3;
         let fitted = fit_style(measure, subtitle, &theme.subtitle, text_width);
         top = push_lines(&mut shapes, &fitted, &theme.subtitle, width / 2.0, top);
@@ -150,20 +153,12 @@ pub fn layout(
                 .find(|cell| cell.row == row && cell.column == column)
             {
                 Some(content) => {
-                    shapes.push(Shape::Box {
-                        rect,
-                        style: theme.cell.clone(),
-                    });
-                    push_cell(
-                        &mut shapes,
-                        theme,
-                        measure,
-                        icon_sizes,
-                        rect,
-                        &content.title,
-                        content.badge.as_deref(),
-                        &content.art,
-                    );
+                    let style = match content.state {
+                        CellState::Done => theme.done_cell.clone(),
+                        _ => theme.cell.clone(),
+                    };
+                    shapes.push(Shape::Box { rect, style });
+                    push_cell(&mut shapes, theme, measure, icon_sizes, rect, content);
                 }
                 None => shapes.push(Shape::Box {
                     rect,
@@ -183,21 +178,18 @@ pub fn layout(
 }
 
 /// Lays out the inside of one filled cell: title at the top, badge at the bottom and icons in
-/// the space between.
-#[allow(clippy::too_many_arguments)]
+/// the space between. An open cell with some progress also gets a bar along its bottom edge.
 fn push_cell(
     shapes: &mut Vec<Shape>,
     theme: &Theme,
     measure: &dyn Measure,
     icon_sizes: &HashMap<String, (f32, f32)>,
     rect: Rect,
-    title: &str,
-    badge: Option<&str>,
-    art: &[String],
+    content: &CellView,
 ) {
     let padding = theme.cell_padding;
     let inner_width = rect.width - padding * 2.0;
-    let fitted = fit_style(measure, title, &theme.cell_title, inner_width);
+    let fitted = fit_style(measure, &content.title, &theme.cell_title, inner_width);
     let art_top = push_lines(
         shapes,
         &fitted,
@@ -206,24 +198,53 @@ fn push_cell(
         rect.y + padding,
     ) + padding * 0.5;
 
+    if let CellState::Open { have, required } = content.state
+        && have > 0
+        && required > 0
+    {
+        let track = Rect {
+            x: rect.x + padding,
+            y: rect.bottom() - (padding + PROGRESS_BAR) / 2.0,
+            width: inner_width,
+            height: PROGRESS_BAR,
+        };
+        let share = (have as f32 / required as f32).min(1.0);
+        shapes.push(Shape::Box {
+            rect: track,
+            style: theme.progress_track.clone(),
+        });
+        shapes.push(Shape::Box {
+            rect: Rect {
+                width: (track.width * share).max(PROGRESS_BAR),
+                ..track
+            },
+            style: theme.progress_fill.clone(),
+        });
+    }
+
+    let (badge_style, badge_text) = match content.state {
+        CellState::Plain => (&theme.badge, &theme.badge_text),
+        CellState::Open { .. } => (&theme.progress_badge, &theme.progress_badge_text),
+        CellState::Done => (&theme.done_badge, &theme.done_badge_text),
+    };
     let mut art_bottom = rect.bottom() - padding;
-    if let Some(badge) = badge {
-        let size = theme.badge_text.sizes.max;
+    if let Some(badge) = content.badge.as_deref() {
+        let size = badge_text.sizes.max;
         let pill_height = size * 1.55;
         let pill_width =
-            (measure.width(badge, theme.badge_text.face, size) + size * 1.2).min(inner_width);
+            (measure.width(badge, badge_text.face, size) + size * 1.2).min(inner_width);
         let pill = Rect {
             x: rect.center_x() - pill_width / 2.0,
             y: rect.bottom() - padding - pill_height,
             width: pill_width,
             height: pill_height,
         };
-        let mut style = theme.badge.clone();
+        let mut style = badge_style.clone();
         style.radius = pill_height / 2.0;
         shapes.push(Shape::Box { rect: pill, style });
         shapes.push(text_shape(
             badge,
-            &theme.badge_text,
+            badge_text,
             size,
             pill.center_x(),
             pill.y + pill_height / 2.0 + size * 0.36,
@@ -237,6 +258,7 @@ fn push_cell(
         width: inner_width,
         height: art_bottom - art_top,
     };
+    let art = &content.art;
     if art.is_empty() || area.height < MISSING_ICON.1 {
         return;
     }
@@ -305,7 +327,7 @@ pub mod tests {
     pub fn view(rows: usize, columns: usize, cells: Vec<CellView>) -> BoardView {
         BoardView {
             title: "Black Sails Bingo".to_string(),
-            subtitle: Some("Jan 12 – 25, 2027".to_string()),
+            subtitles: vec!["Jan 12 – 25, 2027".to_string()],
             rows,
             columns,
             cells,
@@ -319,6 +341,7 @@ pub mod tests {
             title: "Full GWD1 set".to_string(),
             badge: badge.map(str::to_string),
             art: art.iter().map(|name| name.to_string()).collect(),
+            state: CellState::Plain,
         }
     }
 
@@ -450,6 +473,48 @@ pub mod tests {
             .count();
         assert_eq!(placeholders, 1);
         assert!(texts(&scene).contains(&"Full set".to_string()));
+    }
+
+    #[test]
+    fn done_cells_are_marked_and_open_cells_with_progress_get_a_bar() {
+        let theme = Theme::classic();
+        let mut done = cell(0, 0, &[], Some("Done"));
+        done.state = CellState::Done;
+        let mut started = cell(0, 1, &[], Some("1/4"));
+        started.state = CellState::Open {
+            have: 1,
+            required: 4,
+        };
+        let mut untouched = cell(0, 2, &[], Some("0/4"));
+        untouched.state = CellState::Open {
+            have: 0,
+            required: 4,
+        };
+
+        let scene = layout(
+            &view(1, 3, vec![done, started, untouched]),
+            &theme,
+            &FixedWidth,
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        let styled = |style: &BoxStyle| -> Vec<Rect> {
+            scene
+                .shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Box { rect, style: own } if own == style => Some(*rect),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(styled(&theme.done_cell).len(), 1);
+        let tracks = styled(&theme.progress_track);
+        let fills = styled(&theme.progress_fill);
+        assert_eq!((tracks.len(), fills.len()), (1, 1));
+        assert!((fills[0].width - tracks[0].width / 4.0).abs() < 0.5);
+        assert!(texts(&scene).contains(&"Done".to_string()));
     }
 
     #[test]

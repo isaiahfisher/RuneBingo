@@ -12,18 +12,19 @@ const MAX_REPEATED: i32 = 4;
 /// The most members of an item set a tile shows by default.
 const SET_ART: usize = 4;
 
-/// What a board picture shows, before any layout: the poster's text and each filled cell.
+/// What a board picture shows, before any layout: the poster's title, the lines under it, and
+/// each filled cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardView {
     pub title: String,
-    pub subtitle: Option<String>,
+    pub subtitles: Vec<String>,
     pub rows: usize,
     pub columns: usize,
     pub cells: Vec<CellView>,
 }
 
-/// One filled cell: its zero-based position, its title, an optional badge with the count, and
-/// the wiki item names of the icons to show, repeated where an icon appears more than once.
+/// One filled cell: its zero-based position, its title, an optional badge, the wiki item names
+/// of the icons to show (repeated where an icon appears more than once), and a team's progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellView {
     pub row: usize,
@@ -31,6 +32,23 @@ pub struct CellView {
     pub title: String,
     pub badge: Option<String>,
     pub art: Vec<String>,
+    pub state: CellState,
+}
+
+/// How far a team has got on a cell. A plain board, with no team, uses `Plain`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellState {
+    Plain,
+    Open { have: i32, required: i32 },
+    Done,
+}
+
+/// A team's progress on the tile at a zero-based position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellStatus {
+    pub row: usize,
+    pub column: usize,
+    pub state: CellState,
 }
 
 /// Builds the picture of a bingo's board from its tiles. `catalog` gives the members of item sets.
@@ -44,7 +62,7 @@ pub fn board_view(bingo: &Bingo, tiles: &[Tile], catalog: &Catalog) -> BoardView
     let columns = bingo.board_columns.max(0) as usize;
     BoardView {
         title: bingo.name.clone(),
-        subtitle: Some(date_range(bingo.starts_at, bingo.ends_at)),
+        subtitles: vec![date_range(bingo.starts_at, bingo.ends_at)],
         rows,
         columns,
         cells: tiles
@@ -56,9 +74,33 @@ pub fn board_view(bingo: &Bingo, tiles: &[Tile], catalog: &Catalog) -> BoardView
                 title: cell_title(tile),
                 badge: badge(tile),
                 art: default_art(tile, catalog, &item_names),
+                state: CellState::Plain,
             })
             .collect(),
     }
+}
+
+/// Turns a board view into a team's progress view: `summary` becomes the first line under the
+/// title, and each cell in `statuses` takes its state. A done cell's badge reads `Done`; an open
+/// cell's badge gives its progress, such as `37/100`, in place of the count it asks for.
+pub fn with_status(mut view: BoardView, summary: String, statuses: &[CellStatus]) -> BoardView {
+    view.subtitles.insert(0, summary);
+    for status in statuses {
+        let Some(cell) = view
+            .cells
+            .iter_mut()
+            .find(|cell| cell.row == status.row && cell.column == status.column)
+        else {
+            continue;
+        };
+        cell.state = status.state;
+        cell.badge = match status.state {
+            CellState::Plain => cell.badge.take(),
+            CellState::Open { have, required } => Some(format!("{have}/{required}")),
+            CellState::Done => Some("Done".to_string()),
+        };
+    }
+    view
 }
 
 /// The cell's title: its label, or else the name of its item or set.
@@ -258,29 +300,67 @@ mod tests {
         assert_eq!(cell_title(&tile), "Frozen Core");
     }
 
+    fn plain(row: usize, column: usize, art: &[&str]) -> CellView {
+        CellView {
+            row,
+            column,
+            title: String::new(),
+            badge: Some("×100".to_string()),
+            art: art.iter().map(|name| name.to_string()).collect(),
+            state: CellState::Plain,
+        }
+    }
+
+    #[test]
+    fn a_status_view_puts_the_summary_first_and_badges_show_progress() {
+        let view = BoardView {
+            title: "Black Sails".to_string(),
+            subtitles: vec!["Jan 12 – 25, 2027".to_string()],
+            rows: 1,
+            columns: 3,
+            cells: vec![plain(0, 0, &[]), plain(0, 1, &[]), plain(0, 2, &[])],
+        };
+        let status = |column: usize, state: CellState| CellStatus {
+            row: 0,
+            column,
+            state,
+        };
+
+        let view = with_status(
+            view,
+            "Red · 1 point".to_string(),
+            &[
+                status(0, CellState::Done),
+                status(
+                    1,
+                    CellState::Open {
+                        have: 37,
+                        required: 100,
+                    },
+                ),
+                status(5, CellState::Done),
+            ],
+        );
+
+        assert_eq!(view.subtitles, ["Red · 1 point", "Jan 12 – 25, 2027"]);
+        let badges: Vec<Option<&str>> = view
+            .cells
+            .iter()
+            .map(|cell| cell.badge.as_deref())
+            .collect();
+        assert_eq!(badges, [Some("Done"), Some("37/100"), Some("×100")]);
+        assert_eq!(view.cells[0].state, CellState::Done);
+        assert_eq!(view.cells[2].state, CellState::Plain);
+    }
+
     #[test]
     fn art_names_are_listed_once_each() {
         let view = BoardView {
             title: String::new(),
-            subtitle: None,
+            subtitles: Vec::new(),
             rows: 1,
             columns: 2,
-            cells: vec![
-                CellView {
-                    row: 0,
-                    column: 0,
-                    title: String::new(),
-                    badge: None,
-                    art: vec!["A".to_string(), "A".to_string()],
-                },
-                CellView {
-                    row: 0,
-                    column: 1,
-                    title: String::new(),
-                    badge: None,
-                    art: vec!["B".to_string(), "A".to_string()],
-                },
-            ],
+            cells: vec![plain(0, 0, &["A", "A"]), plain(0, 1, &["B", "A"])],
         };
 
         assert_eq!(art_names(&view), ["A", "B"]);

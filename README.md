@@ -511,7 +511,13 @@ Icons come from the [RuneScape Wiki](#item-icons). An icon the bot has not fetch
 
 #### `/board status`
 
-Posts a team's board in the channel: the grid with a tick on every completed tile and the progress on the rest (for example `1/4 GWD1 Hilts`), the team's points, tiles done and rank, any bonuses it has earned, and how many of its drops are banked waiting for `/drop claim`. Below that, one line per tile gives its cell, done or not, the count so far against the count needed, and who contributed. A count can run past what is needed, such as `2/1` when two teammates got the same item; the tile still scores once.
+Posts a team's board in the channel as a picture, the same board `/board show` draws with the team's progress on it:
+
+- Under the title: the team, its points, tiles done and rank, then the bingo's dates.
+- A completed tile is outlined and tinted green, with a green `Done` badge.
+- Every other tile's badge gives its progress in place of the count it asks for, such as `37/100` or `2/4`, and a bar along its bottom fills as drops come in.
+
+Below the picture: the team's points, tiles done and rank, any bonuses it has earned, how many of its drops are banked waiting for `/drop claim`, and one line for each tile someone contributed to, with the count so far and who contributed. If the picture cannot be drawn, the board is shown as text instead: a grid with a tick on every completed tile and the progress on the rest (for example `1/4 GWD1 Hilts`), then a line for every tile. A count can run past what is needed, such as `2/1` when two teammates got the same item; the tile still scores once.
 
 | Option | Meaning |
 | --- | --- |
