@@ -1,7 +1,9 @@
 mod commands;
 mod config;
 mod db;
+mod icons;
 mod poller;
+mod render;
 mod runescape;
 mod scoring;
 mod services;
@@ -11,18 +13,22 @@ mod wiki;
 #[cfg(test)]
 mod test_support;
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use poise::serenity_prelude as serenity;
 
 use crate::config::Config;
+use crate::icons::live::{IconService, keep_warm};
+use crate::render::service::BoardRenderer;
 use crate::runescape::RunescapeClient;
 use crate::state::Data;
 
 /// The first command-line argument that runs the wiki item importer instead of the bot.
 const IMPORT_WIKI_ITEMS: &str = "import-wiki-items";
 
-/// Loads configuration, connects to Postgres, starts the drop poller unless it is turned off,
-/// then starts the Discord bot.
+/// Loads configuration, connects to Postgres, starts the drop poller and the icon cache unless
+/// they are turned off, then starts the Discord bot.
 ///
 /// Run as `rune_bingo import-wiki-items [OUTPUT]` instead to regenerate the item seed from the
 /// RuneScape Wiki; that needs no configuration and never connects to Discord or the database.
@@ -57,6 +63,18 @@ async fn main() -> Result<()> {
         }
         None => tracing::info!("drop poller is off (POLLER_ENABLED=false)"),
     }
+    let icons = match &config.icon_cache {
+        Some(dir) => {
+            let service = IconService::open(dir)?;
+            tokio::spawn(keep_warm(Arc::clone(&service), pool.clone()));
+            Some(service)
+        }
+        None => {
+            tracing::info!("item icons are off (ICONS_ENABLED=false)");
+            None
+        }
+    };
+    let renderer = Arc::new(BoardRenderer::new(icons));
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
@@ -72,6 +90,7 @@ async fn main() -> Result<()> {
                 Ok(Data {
                     db: pool,
                     runescape,
+                    renderer,
                 })
             })
         })

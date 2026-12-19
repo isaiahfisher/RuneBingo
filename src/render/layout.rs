@@ -1,0 +1,465 @@
+use std::collections::HashMap;
+
+use crate::render::fonts::Face;
+use crate::render::icon_layout::arrange;
+use crate::render::text::{FittedText, Measure, fit};
+use crate::render::theme::{BoxStyle, TextStyle, Theme};
+use crate::render::view::BoardView;
+
+/// The most rows or columns drawn as a picture. Larger boards are shown as text.
+pub const MAX_SIDE: usize = 12;
+
+/// How far below the top of a line its baseline sits, as a share of the font size.
+const ASCENT: f32 = 0.9;
+
+/// The distance between baselines, as a share of the font size.
+const LINE_HEIGHT: f32 = 1.2;
+
+/// The native size assumed for an icon that is not available yet.
+const MISSING_ICON: (f32, f32) = (32.0, 32.0);
+
+/// A rectangle in pixels of the finished image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    fn center_x(&self) -> f32 {
+        self.x + self.width / 2.0
+    }
+
+    fn bottom(&self) -> f32 {
+        self.y + self.height
+    }
+}
+
+/// One thing to draw, in drawing order. Text positions are baselines, centred on `x`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    Box {
+        rect: Rect,
+        style: BoxStyle,
+    },
+    Text {
+        x: f32,
+        y: f32,
+        text: String,
+        face: Face,
+        size: f32,
+        color: String,
+    },
+    Icon {
+        name: String,
+        rect: Rect,
+    },
+}
+
+/// A board picture laid out: its size, background colour and every shape to draw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scene {
+    pub width: u32,
+    pub height: u32,
+    pub background: String,
+    pub shapes: Vec<Shape>,
+}
+
+/// Why a board cannot be drawn as a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutError {
+    Empty,
+    TooLarge,
+}
+
+/// Lays out a board picture: the title and dates across the top, row and column headers that
+/// match the cells admins type (`R2 C3`), and one cell per position with its title, icons and
+/// count badge.
+///
+/// `icon_sizes` gives the native size of each icon that is available. An icon that is not gets
+/// a placeholder of the same footprint, so the layout does not move once it arrives.
+pub fn layout(
+    view: &BoardView,
+    theme: &Theme,
+    measure: &dyn Measure,
+    icon_sizes: &HashMap<String, (f32, f32)>,
+) -> Result<Scene, LayoutError> {
+    if view.rows == 0 || view.columns == 0 {
+        return Err(LayoutError::Empty);
+    }
+    if view.rows > MAX_SIDE || view.columns > MAX_SIDE {
+        return Err(LayoutError::TooLarge);
+    }
+
+    let cell = (theme.grid_width / view.columns as f32).clamp(theme.min_cell, theme.max_cell);
+    let grid_width = cell * view.columns as f32 + theme.gap * (view.columns - 1) as f32;
+    let grid_height = cell * view.rows as f32 + theme.gap * (view.rows - 1) as f32;
+    let width = (theme.margin * 2.0 + theme.header_gutter + grid_width).ceil();
+
+    let mut shapes = Vec::new();
+    let mut top = theme.margin;
+    let text_width = width - theme.margin * 2.0;
+    let title = fit_style(measure, &view.title, &theme.title, text_width);
+    top = push_lines(&mut shapes, &title, &theme.title, width / 2.0, top);
+    if let Some(subtitle) = &view.subtitle {
+        top += theme.subtitle.sizes.max * 0.3;
+        let fitted = fit_style(measure, subtitle, &theme.subtitle, text_width);
+        top = push_lines(&mut shapes, &fitted, &theme.subtitle, width / 2.0, top);
+    }
+    top += theme.margin * 0.6;
+
+    let grid_x = theme.margin + theme.header_gutter;
+    let grid_y = top + theme.header_gutter;
+    let cell_rect = |row: usize, column: usize| Rect {
+        x: grid_x + (cell + theme.gap) * column as f32,
+        y: grid_y + (cell + theme.gap) * row as f32,
+        width: cell,
+        height: cell,
+    };
+
+    let header_size = theme.header.sizes.max;
+    for column in 0..view.columns {
+        let rect = cell_rect(0, column);
+        shapes.push(text_shape(
+            &format!("C{}", column + 1),
+            &theme.header,
+            header_size,
+            rect.center_x(),
+            top + (theme.header_gutter - header_size) / 2.0 + header_size * ASCENT * 0.85,
+        ));
+    }
+    for row in 0..view.rows {
+        let rect = cell_rect(row, 0);
+        shapes.push(text_shape(
+            &format!("R{}", row + 1),
+            &theme.header,
+            header_size,
+            theme.margin + theme.header_gutter / 2.0 - theme.gap / 4.0,
+            rect.y + rect.height / 2.0 + header_size * 0.35,
+        ));
+    }
+
+    for row in 0..view.rows {
+        for column in 0..view.columns {
+            let rect = cell_rect(row, column);
+            match view
+                .cells
+                .iter()
+                .find(|cell| cell.row == row && cell.column == column)
+            {
+                Some(content) => {
+                    shapes.push(Shape::Box {
+                        rect,
+                        style: theme.cell.clone(),
+                    });
+                    push_cell(
+                        &mut shapes,
+                        theme,
+                        measure,
+                        icon_sizes,
+                        rect,
+                        &content.title,
+                        content.badge.as_deref(),
+                        &content.art,
+                    );
+                }
+                None => shapes.push(Shape::Box {
+                    rect,
+                    style: theme.empty_cell.clone(),
+                }),
+            }
+        }
+    }
+
+    let height = (grid_y + grid_height + theme.margin).ceil();
+    Ok(Scene {
+        width: width as u32,
+        height: height as u32,
+        background: theme.background.clone(),
+        shapes,
+    })
+}
+
+/// Lays out the inside of one filled cell: title at the top, badge at the bottom and icons in
+/// the space between.
+#[allow(clippy::too_many_arguments)]
+fn push_cell(
+    shapes: &mut Vec<Shape>,
+    theme: &Theme,
+    measure: &dyn Measure,
+    icon_sizes: &HashMap<String, (f32, f32)>,
+    rect: Rect,
+    title: &str,
+    badge: Option<&str>,
+    art: &[String],
+) {
+    let padding = theme.cell_padding;
+    let inner_width = rect.width - padding * 2.0;
+    let fitted = fit_style(measure, title, &theme.cell_title, inner_width);
+    let art_top = push_lines(
+        shapes,
+        &fitted,
+        &theme.cell_title,
+        rect.center_x(),
+        rect.y + padding,
+    ) + padding * 0.5;
+
+    let mut art_bottom = rect.bottom() - padding;
+    if let Some(badge) = badge {
+        let size = theme.badge_text.sizes.max;
+        let pill_height = size * 1.55;
+        let pill_width =
+            (measure.width(badge, theme.badge_text.face, size) + size * 1.2).min(inner_width);
+        let pill = Rect {
+            x: rect.center_x() - pill_width / 2.0,
+            y: rect.bottom() - padding - pill_height,
+            width: pill_width,
+            height: pill_height,
+        };
+        let mut style = theme.badge.clone();
+        style.radius = pill_height / 2.0;
+        shapes.push(Shape::Box { rect: pill, style });
+        shapes.push(text_shape(
+            badge,
+            &theme.badge_text,
+            size,
+            pill.center_x(),
+            pill.y + pill_height / 2.0 + size * 0.36,
+        ));
+        art_bottom = pill.y - padding * 0.5;
+    }
+
+    let area = Rect {
+        x: rect.x + padding,
+        y: art_top,
+        width: inner_width,
+        height: art_bottom - art_top,
+    };
+    if art.is_empty() || area.height < MISSING_ICON.1 {
+        return;
+    }
+    let sizes: Vec<(f32, f32)> = art
+        .iter()
+        .map(|name| icon_sizes.get(name).copied().unwrap_or(MISSING_ICON))
+        .collect();
+    for (name, placed) in art.iter().zip(arrange(area, &sizes, theme.icon_max_scale)) {
+        if icon_sizes.contains_key(name) {
+            shapes.push(Shape::Icon {
+                name: name.clone(),
+                rect: placed,
+            });
+        } else {
+            shapes.push(Shape::Box {
+                rect: placed,
+                style: theme.missing_icon.clone(),
+            });
+        }
+    }
+}
+
+fn fit_style(measure: &dyn Measure, text: &str, style: &TextStyle, width: f32) -> FittedText {
+    fit(
+        measure,
+        text,
+        style.face,
+        width,
+        style.max_lines,
+        style.sizes,
+    )
+}
+
+fn text_shape(text: &str, style: &TextStyle, size: f32, x: f32, y: f32) -> Shape {
+    Shape::Text {
+        x,
+        y,
+        text: text.to_string(),
+        face: style.face,
+        size,
+        color: style.color.clone(),
+    }
+}
+
+/// Adds wrapped lines centred on `center_x` starting at `top`, and returns where they end.
+fn push_lines(
+    shapes: &mut Vec<Shape>,
+    fitted: &FittedText,
+    style: &TextStyle,
+    center_x: f32,
+    top: f32,
+) -> f32 {
+    for (index, line) in fitted.lines.iter().enumerate() {
+        let baseline = top + fitted.size * (ASCENT + LINE_HEIGHT * index as f32);
+        shapes.push(text_shape(line, style, fitted.size, center_x, baseline));
+    }
+    top + fitted.size * LINE_HEIGHT * fitted.lines.len() as f32
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::render::text::tests::FixedWidth;
+    use crate::render::view::CellView;
+
+    pub fn view(rows: usize, columns: usize, cells: Vec<CellView>) -> BoardView {
+        BoardView {
+            title: "Black Sails Bingo".to_string(),
+            subtitle: Some("Jan 12 – 25, 2027".to_string()),
+            rows,
+            columns,
+            cells,
+        }
+    }
+
+    pub fn cell(row: usize, column: usize, art: &[&str], badge: Option<&str>) -> CellView {
+        CellView {
+            row,
+            column,
+            title: "Full GWD1 set".to_string(),
+            badge: badge.map(str::to_string),
+            art: art.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+
+    fn boxes(scene: &Scene) -> Vec<(Rect, bool)> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Box { rect, style } if rect.width >= 150.0 => Some((*rect, style.dashed)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn texts(scene: &Scene) -> Vec<String> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_cell_is_drawn_and_empty_ones_are_dashed() {
+        let scene = layout(
+            &view(3, 3, vec![cell(0, 0, &[], None), cell(2, 2, &[], None)]),
+            &Theme::classic(),
+            &FixedWidth,
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        let cells = boxes(&scene);
+        assert_eq!(cells.len(), 9);
+        assert_eq!(cells.iter().filter(|(_, dashed)| *dashed).count(), 7);
+    }
+
+    #[test]
+    fn headers_match_the_cells_admins_type() {
+        let scene = layout(
+            &view(2, 3, Vec::new()),
+            &Theme::classic(),
+            &FixedWidth,
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        let texts = texts(&scene);
+        for header in ["C1", "C2", "C3", "R1", "R2"] {
+            assert!(texts.contains(&header.to_string()), "{header}");
+        }
+        assert!(!texts.contains(&"R3".to_string()));
+    }
+
+    #[test]
+    fn everything_stays_inside_the_canvas_and_cells_do_not_overlap() {
+        for (rows, columns) in [(1, 1), (3, 3), (5, 5), (5, 6), (6, 6), (12, 12)] {
+            let scene = layout(
+                &view(rows, columns, Vec::new()),
+                &Theme::classic(),
+                &FixedWidth,
+                &HashMap::new(),
+            )
+            .unwrap();
+            let cells = boxes(&scene);
+            for (rect, _) in &cells {
+                assert!(rect.x >= 0.0 && rect.y >= 0.0);
+                assert!(rect.x + rect.width <= scene.width as f32);
+                assert!(rect.y + rect.height <= scene.height as f32);
+            }
+            for (index, (a, _)) in cells.iter().enumerate() {
+                for (b, _) in &cells[index + 1..] {
+                    let apart = a.x + a.width <= b.x
+                        || b.x + b.width <= a.x
+                        || a.y + a.height <= b.y
+                        || b.y + b.height <= a.y;
+                    assert!(apart, "{rows}x{columns}: {a:?} overlaps {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_board_larger_than_the_limit_or_without_cells_is_refused() {
+        let theme = Theme::classic();
+        let sizes = HashMap::new();
+
+        assert_eq!(
+            layout(&view(13, 3, Vec::new()), &theme, &FixedWidth, &sizes),
+            Err(LayoutError::TooLarge)
+        );
+        assert_eq!(
+            layout(&view(0, 3, Vec::new()), &theme, &FixedWidth, &sizes),
+            Err(LayoutError::Empty)
+        );
+    }
+
+    #[test]
+    fn available_icons_are_drawn_and_missing_ones_get_a_placeholder() {
+        let sizes = HashMap::from([("Bandos hilt".to_string(), (30.0, 26.0))]);
+        let scene = layout(
+            &view(
+                1,
+                1,
+                vec![cell(0, 0, &["Bandos hilt", "Zaros hilt"], Some("Full set"))],
+            ),
+            &Theme::classic(),
+            &FixedWidth,
+            &sizes,
+        )
+        .unwrap();
+
+        let icons: Vec<&String> = scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Icon { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(icons, ["Bandos hilt"]);
+        let placeholders = scene
+            .shapes
+            .iter()
+            .filter(|shape| matches!(shape, Shape::Box { style, .. } if *style == Theme::classic().missing_icon))
+            .count();
+        assert_eq!(placeholders, 1);
+        assert!(texts(&scene).contains(&"Full set".to_string()));
+    }
+
+    #[test]
+    fn the_same_view_always_gives_the_same_scene() {
+        let board = view(3, 3, vec![cell(1, 1, &["A", "B", "C"], Some("Any 3"))]);
+        let sizes = HashMap::from([("A".to_string(), (30.0, 30.0))]);
+
+        assert_eq!(
+            layout(&board, &Theme::classic(), &FixedWidth, &sizes),
+            layout(&board, &Theme::classic(), &FixedWidth, &sizes)
+        );
+    }
+}

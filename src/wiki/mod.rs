@@ -1,6 +1,7 @@
 pub mod import;
 pub mod parse;
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -10,11 +11,10 @@ use serde::Deserialize;
 use crate::wiki::parse::Section;
 
 /// The `User-Agent` sent to the RuneScape Wiki, which asks API clients to identify themselves.
-const USER_AGENT: &str = concat!(
-    "RuneBingo/",
-    env!("CARGO_PKG_VERSION"),
-    " wiki item importer"
-);
+const USER_AGENT: &str = concat!("RuneBingo/", env!("CARGO_PKG_VERSION"), " wiki client");
+
+/// The only host images are downloaded from.
+const IMAGE_HOST: &str = "runescape.wiki";
 
 /// The MediaWiki API endpoint of the RuneScape Wiki.
 const WIKI_API_URL: &str = "https://runescape.wiki/api.php";
@@ -37,6 +37,45 @@ struct ParseResponse {
 struct ParseBody {
     sections: Option<Vec<Section>>,
     wikitext: Option<String>,
+}
+
+/// The body of a `query` request for image information, or the error the API returns instead.
+#[derive(Deserialize)]
+struct QueryResponse {
+    query: Option<QueryBody>,
+    error: Option<ApiError>,
+}
+
+/// The pages a `query` found, with how the requested titles were normalised or redirected.
+#[derive(Deserialize)]
+struct QueryBody {
+    #[serde(default)]
+    normalized: Vec<Renamed>,
+    #[serde(default)]
+    redirects: Vec<Renamed>,
+    #[serde(default)]
+    pages: Vec<ImagePage>,
+}
+
+/// A requested title the API answered under another title.
+#[derive(Deserialize)]
+struct Renamed {
+    from: String,
+    to: String,
+}
+
+/// A file page and its image, which is absent when the file does not exist.
+#[derive(Deserialize)]
+struct ImagePage {
+    title: String,
+    #[serde(default)]
+    imageinfo: Vec<ImageInfo>,
+}
+
+/// Where a file's image can be downloaded.
+#[derive(Deserialize)]
+struct ImageInfo {
+    url: String,
 }
 
 /// A MediaWiki API error, such as `missingtitle` for a page that does not exist.
@@ -88,6 +127,91 @@ impl WikiClient {
             .await?
             .wikitext
             .with_context(|| format!("the wiki returned no wikitext for {page:?} section {index}"))
+    }
+
+    /// Looks up file titles such as `File:Bandos hilt.png` in one request, at most 50 at a time.
+    ///
+    /// Returns every requested title with the URL of its image, following the API's title
+    /// normalisation and redirects, or `None` when the wiki has no such file.
+    ///
+    /// # Errors
+    /// Returns an error if the request fails or the API reports an error.
+    pub async fn image_urls(&self, titles: &[String]) -> Result<HashMap<String, Option<String>>> {
+        let mut url = Url::parse(WIKI_API_URL).context("invalid wiki API URL")?;
+        url.query_pairs_mut()
+            .append_pair("action", "query")
+            .append_pair("format", "json")
+            .append_pair("formatversion", "2")
+            .append_pair("redirects", "1")
+            .append_pair("prop", "imageinfo")
+            .append_pair("iiprop", "url")
+            .append_pair("titles", &titles.join("|"));
+
+        tokio::time::sleep(REQUEST_GAP).await;
+        let response = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .context("wiki image lookup failed")?
+            .error_for_status()
+            .context("wiki image lookup failed")?
+            .json::<QueryResponse>()
+            .await
+            .context("could not decode the wiki image lookup")?;
+        if let Some(error) = response.error {
+            bail!(
+                "wiki error looking up images: {} ({})",
+                error.info,
+                error.code
+            );
+        }
+        let body = response
+            .query
+            .context("the wiki image lookup had no query result")?;
+        let renamed = |title: &str, list: &[Renamed]| {
+            list.iter()
+                .find(|entry| entry.from == title)
+                .map(|entry| entry.to.clone())
+                .unwrap_or_else(|| title.to_string())
+        };
+        Ok(titles
+            .iter()
+            .map(|title| {
+                let found = renamed(&renamed(title, &body.normalized), &body.redirects);
+                let url = body
+                    .pages
+                    .iter()
+                    .find(|page| page.title == found)
+                    .and_then(|page| page.imageinfo.first())
+                    .map(|info| info.url.clone());
+                (title.clone(), url)
+            })
+            .collect())
+    }
+
+    /// Downloads an image file from the wiki, refusing any other host.
+    ///
+    /// # Errors
+    /// Returns an error if the URL is not an HTTPS address on the wiki or the download fails.
+    pub async fn download(&self, url: &str) -> Result<Vec<u8>> {
+        let parsed = Url::parse(url).with_context(|| format!("invalid image URL {url:?}"))?;
+        if parsed.scheme() != "https" || parsed.host_str() != Some(IMAGE_HOST) {
+            bail!("refusing to download an image from {url:?}");
+        }
+        tokio::time::sleep(REQUEST_GAP).await;
+        let bytes = self
+            .http
+            .get(parsed)
+            .send()
+            .await
+            .with_context(|| format!("download of {url:?} failed"))?
+            .error_for_status()
+            .with_context(|| format!("download of {url:?} failed"))?
+            .bytes()
+            .await
+            .with_context(|| format!("download of {url:?} failed"))?;
+        Ok(bytes.to_vec())
     }
 
     /// Sends one `action=parse` request with the given extra parameters.

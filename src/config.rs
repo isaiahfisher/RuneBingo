@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use anyhow::{Context, Result, bail};
 use poise::serenity_prelude::GuildId;
 
@@ -13,7 +15,11 @@ pub struct Config {
     pub database_url: String,
     pub dev_guild_id: Option<GuildId>,
     pub poller: Option<PollerSettings>,
+    pub icon_cache: Option<PathBuf>,
 }
+
+/// Where item icons are cached when `ICON_CACHE_DIR` is not set.
+const DEFAULT_ICON_CACHE: &str = "cache/icons";
 
 /// Reads an optional whole-number setting within `min..=max`, falling back to `default` when it
 /// is unset or blank.
@@ -31,20 +37,39 @@ fn bounded_setting(name: &str, default: usize, min: usize, max: usize) -> Result
     Ok(value)
 }
 
+/// Reads an optional true/false setting, `default` when unset or blank.
+fn flag(name: &str, default: bool) -> Result<bool> {
+    match std::env::var(name) {
+        Ok(raw) => match raw.trim().to_lowercase().as_str() {
+            "" => Ok(default),
+            "true" | "1" | "yes" => Ok(true),
+            "false" | "0" | "no" => Ok(false),
+            _ => bail!("{name} must be true or false"),
+        },
+        Err(_) => Ok(default),
+    }
+}
+
+/// Reads the icon cache directory, or `None` when `ICONS_ENABLED` is `false`.
+///
+/// `ICON_CACHE_DIR` defaults to `cache/icons` under the working directory.
+fn icon_cache() -> Result<Option<PathBuf>> {
+    if !flag("ICONS_ENABLED", true)? {
+        return Ok(None);
+    }
+    let dir = std::env::var("ICON_CACHE_DIR")
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_ICON_CACHE.to_string());
+    Ok(Some(PathBuf::from(dir.trim())))
+}
+
 /// Reads the drop poller's settings, or `None` when `POLLER_ENABLED` is `false`.
 ///
 /// `POLLER_MAX_PARALLEL` (players fetched at once) and `POLLER_REQUESTS_PER_10S` (request starts
 /// in any ten seconds) both default to and cannot exceed 5, the most the bot sends to Jagex.
 fn poller_settings() -> Result<Option<PollerSettings>> {
-    let enabled = match std::env::var("POLLER_ENABLED") {
-        Ok(raw) => match raw.trim().to_lowercase().as_str() {
-            "" | "true" | "1" | "yes" => true,
-            "false" | "0" | "no" => false,
-            _ => bail!("POLLER_ENABLED must be true or false"),
-        },
-        Err(_) => true,
-    };
-    if !enabled {
+    if !flag("POLLER_ENABLED", true)? {
         return Ok(None);
     }
     let defaults = PollerSettings::default();
@@ -61,13 +86,13 @@ fn poller_settings() -> Result<Option<PollerSettings>> {
 }
 
 impl Config {
-    /// Builds a `Config` from `DISCORD_TOKEN`, `DATABASE_URL`, the optional `DEV_GUILD_ID` and
-    /// the optional poller settings.
+    /// Builds a `Config` from `DISCORD_TOKEN`, `DATABASE_URL`, the optional `DEV_GUILD_ID`,
+    /// the optional poller settings and the optional icon settings.
     ///
     /// # Errors
     /// Returns an error naming the first required variable that is missing, if `DEV_GUILD_ID` is
     /// set to a non-empty value that is not a valid unsigned integer, or if a poller setting is
-    /// not a valid value.
+    /// not a valid value, or `ICONS_ENABLED` is not true or false.
     pub fn from_env() -> Result<Self> {
         let discord_token = std::env::var("DISCORD_TOKEN").context("DISCORD_TOKEN is not set")?;
         let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL is not set")?;
@@ -85,6 +110,7 @@ impl Config {
             database_url,
             dev_guild_id,
             poller: poller_settings()?,
+            icon_cache: icon_cache()?,
         })
     }
 }

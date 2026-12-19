@@ -3,6 +3,7 @@ mod grid;
 mod import;
 pub(crate) mod json;
 mod picker;
+mod picture;
 pub(crate) mod status;
 mod wizard;
 
@@ -11,13 +12,15 @@ use serenity::{Attachment, CreateAttachment, CreateEmbed, CreateEmbedFooter};
 
 use crate::commands::board::editor::Editor;
 use crate::commands::board::grid::render_grid;
-use crate::commands::board::import::{Source, export_file_name};
+use crate::commands::board::import::Source;
+use crate::commands::board::picture::{board_picture, file_name};
 use crate::commands::board::status::status;
 use crate::commands::common::{
     autocomplete_bingo_name, find_bingo_or_reply, plural, reply_private,
 };
 use crate::commands::help::group_help;
 use crate::commands::tile::messages::tile_line;
+use crate::db::catalog;
 use crate::db::tiles::{self, Tile};
 use crate::state::{Context, Error};
 
@@ -152,9 +155,11 @@ pub async fn edit(
     wizard::run(ctx, Editor::new(bingo, placed, true)).await
 }
 
-/// Shows a bingo's board in the channel: the grid, then what each tile asks for.
+/// Shows a bingo's board in the channel as a picture.
 ///
-/// Cells show the tile's label, or the item or set name when it has none. Empty cells show a dot.
+/// Each cell shows the tile's label (or its item or set name), the item icons, and a badge with
+/// the count it asks for. Rows and columns are numbered like the cells in `/tile set`, so `R2 C3`
+/// is the second row, third column. If the picture cannot be drawn, the board is shown as text.
 #[poise::command(slash_command, guild_only)]
 pub async fn show(
     ctx: Context<'_>,
@@ -175,6 +180,14 @@ pub async fn show(
             ),
         )
         .await;
+    }
+
+    ctx.defer().await?;
+    let catalog = catalog::load(&ctx.data().db).await?;
+    if let Some(file) = board_picture(ctx, &bingo, &placed, &catalog).await {
+        ctx.send(poise::CreateReply::default().attachment(file))
+            .await?;
+        return Ok(());
     }
 
     let rows = bingo.board_rows.max(0) as usize;
@@ -217,7 +230,7 @@ pub async fn export(
     }
     let file = CreateAttachment::bytes(
         json::export(&placed).into_bytes(),
-        export_file_name(&bingo.name),
+        file_name(&bingo.name, "json"),
     );
     ctx.send(
         poise::CreateReply::default()

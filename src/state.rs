@@ -1,14 +1,18 @@
+use std::sync::Arc;
+
 use sqlx::PgPool;
 
+use crate::render::service::BoardRenderer;
 use crate::runescape::RunescapeClient;
 
 /// Shared application state handed to every command through `ctx.data()`.
 ///
-/// Both fields are cheap to clone because they wrap an internal `Arc`, so commands
-/// can borrow them freely without any extra locking.
+/// Every field is cheap to clone because it wraps an internal `Arc`, so commands can borrow
+/// them freely without any extra locking.
 pub struct Data {
     pub db: PgPool,
     pub runescape: RunescapeClient,
+    pub renderer: Arc<BoardRenderer>,
 }
 
 /// Error type returned by every command. `anyhow::Error` lets `?` convert almost any error.

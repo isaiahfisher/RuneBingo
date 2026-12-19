@@ -1,0 +1,139 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use tokio::sync::Semaphore;
+
+use crate::icons::IconImage;
+use crate::icons::live::IconService;
+use crate::render::fonts::Fonts;
+use crate::render::layout::{LayoutError, layout};
+use crate::render::raster::rasterize;
+use crate::render::svg::to_svg;
+use crate::render::theme::Theme;
+use crate::render::view::{BoardView, art_names};
+
+/// How long a picture waits for icons that are not cached yet before drawing placeholders.
+const ICON_WAIT: Duration = Duration::from_secs(5);
+
+/// The most pictures drawn at the same time, so drawing never starves the rest of the bot.
+const PARALLEL_RENDERS: usize = 2;
+
+/// Draws a board view as a PNG with the given icons.
+///
+/// # Errors
+/// Returns an error if the board cannot be laid out as a picture (no cells, or larger than the
+/// picture limit) or drawing fails.
+pub fn render_png(
+    view: &BoardView,
+    theme: &Theme,
+    icons: &HashMap<String, IconImage>,
+) -> Result<Vec<u8>> {
+    let sizes: HashMap<String, (f32, f32)> = icons
+        .iter()
+        .map(|(name, icon)| (name.clone(), (icon.width as f32, icon.height as f32)))
+        .collect();
+    let scene = layout(view, theme, &Fonts, &sizes).map_err(|error| match error {
+        LayoutError::Empty => anyhow!("the board has no cells"),
+        LayoutError::TooLarge => anyhow!("the board is too large for a picture"),
+    })?;
+    let (svg, names) = to_svg(&scene);
+    let pngs: Vec<Arc<Vec<u8>>> = names
+        .iter()
+        .map(|name| {
+            icons
+                .get(name)
+                .map(|icon| icon.png.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    rasterize(&svg, &Fonts, &pngs)
+}
+
+/// Draws board pictures for commands, with icons when an icon service is configured.
+pub struct BoardRenderer {
+    icons: Option<Arc<IconService>>,
+    permits: Arc<Semaphore>,
+}
+
+impl BoardRenderer {
+    /// A renderer that draws icons from `icons`, or placeholders when it is `None`.
+    pub fn new(icons: Option<Arc<IconService>>) -> Self {
+        Self {
+            icons,
+            permits: Arc::new(Semaphore::new(PARALLEL_RENDERS)),
+        }
+    }
+
+    /// Draws a board view in the default theme, off the async runtime's threads.
+    ///
+    /// # Errors
+    /// Returns an error if the board cannot be drawn as a picture.
+    pub async fn render(&self, view: BoardView) -> Result<Vec<u8>> {
+        let icons = match &self.icons {
+            Some(service) => service.icons(&art_names(&view), ICON_WAIT).await,
+            None => HashMap::new(),
+        };
+        let _permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .context("the renderer was shut down")?;
+        tokio::task::spawn_blocking(move || render_png(&view, &Theme::classic(), &icons))
+            .await
+            .context("the board renderer stopped unexpectedly")?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::icons::png_size;
+    use crate::render::layout::tests::{cell, view};
+    use crate::render::raster::tests::square_png;
+
+    fn icon(side: u32) -> IconImage {
+        IconImage {
+            png: Arc::new(square_png(side, [200, 40, 40, 255])),
+            width: side,
+            height: side,
+        }
+    }
+
+    #[test]
+    fn a_board_is_drawn_at_its_layout_size() {
+        let board = view(
+            3,
+            3,
+            vec![
+                cell(0, 0, &["Glacor core"], None),
+                cell(1, 1, &["A", "B", "C", "D"], Some("Full set")),
+                cell(2, 2, &["Missing"], Some("×100")),
+            ],
+        );
+        let icons = HashMap::from([
+            ("Glacor core".to_string(), icon(30)),
+            ("A".to_string(), icon(28)),
+            ("B".to_string(), icon(28)),
+            ("C".to_string(), icon(28)),
+            ("D".to_string(), icon(28)),
+        ]);
+
+        let png = render_png(&board, &Theme::classic(), &icons).unwrap();
+
+        let (width, height) = png_size(&png).unwrap();
+        assert!(width > 900 && height > 900, "{width}x{height}");
+    }
+
+    #[test]
+    fn a_board_too_large_for_a_picture_is_an_error() {
+        assert!(
+            render_png(
+                &view(13, 13, Vec::new()),
+                &Theme::classic(),
+                &HashMap::new()
+            )
+            .is_err()
+        );
+    }
+}

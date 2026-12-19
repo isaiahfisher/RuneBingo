@@ -8,6 +8,7 @@ use serenity::{
 
 use crate::commands::board::board_text;
 use crate::commands::board::json::{self, PlannedTile};
+use crate::commands::board::picture::board_picture;
 use crate::commands::common::{plural, reply_private};
 use crate::db::bingos::Bingo;
 use crate::db::catalog;
@@ -75,7 +76,18 @@ async fn read_source(ctx: Context<'_>, source: Source<'_>) -> Result<Option<Stri
     }
 }
 
-/// The preview embed shown before a board from JSON is saved.
+/// The line above the preview picture of a board from JSON.
+fn preview_text(bingo: &Bingo, filled: usize) -> String {
+    let cells = i64::from(bingo.board_rows.max(0)) * i64::from(bingo.board_columns.max(0));
+    format!(
+        "Preview of the board for **{}**: {} of {} filled. Nothing is saved until you press **Save**.",
+        bingo.name,
+        plural(filled as i64, "tile"),
+        plural(cells, "cell")
+    )
+}
+
+/// The preview shown as text when the picture cannot be drawn.
 fn preview_embed(bingo: &Bingo, preview: &[Tile]) -> CreateEmbed {
     let rows = bingo.board_rows.max(0) as usize;
     let columns = bingo.board_columns.max(0) as usize;
@@ -119,20 +131,23 @@ pub async fn run(ctx: Context<'_>, bingo: Bingo, source: Source<'_>) -> Result<(
     };
 
     let preview: Vec<Tile> = planned.iter().map(PlannedTile::preview).collect();
+    let picture = board_picture(ctx, &bingo, &preview, &catalog).await;
     let buttons = vec![CreateActionRow::Buttons(vec![
         CreateButton::new(SAVE_ID)
             .label("Save")
             .style(ButtonStyle::Success),
         CreateButton::new(CANCEL_ID).label("Cancel"),
     ])];
-    let handle = ctx
-        .send(
-            poise::CreateReply::default()
-                .embed(preview_embed(&bingo, &preview))
-                .components(buttons)
-                .ephemeral(true),
-        )
-        .await?;
+    let reply = poise::CreateReply::default()
+        .components(buttons)
+        .ephemeral(true);
+    let reply = match picture {
+        Some(file) => reply
+            .content(preview_text(&bingo, preview.len()))
+            .attachment(file),
+        None => reply.embed(preview_embed(&bingo, &preview)),
+    };
+    let handle = ctx.send(reply).await?;
     let message_id = handle.message().await?.id;
 
     let press = ComponentInteractionCollector::new(ctx)
@@ -141,18 +156,12 @@ pub async fn run(ctx: Context<'_>, bingo: Bingo, source: Source<'_>) -> Result<(
         .timeout(PREVIEW_TIMEOUT)
         .await;
     let Some(press) = press else {
-        handle
-            .edit(
-                ctx,
-                poise::CreateReply::default()
-                    .content("Timed out. Nothing was saved.")
-                    .components(Vec::new()),
-            )
-            .await?;
-        return Ok(());
+        handle.delete(ctx).await?;
+        return reply_private(ctx, "Timed out. Nothing was saved.").await;
     };
 
-    let text = if press.data.custom_id == SAVE_ID {
+    let saving = press.data.custom_id == SAVE_ID;
+    let text = if saving {
         let new: Vec<NewTile> = planned.into_iter().map(|tile| tile.new).collect();
         match tiles::place_all(&ctx.data().db, bingo.id, &new).await? {
             PlaceAllOutcome::Saved(count) => format!(
@@ -168,53 +177,14 @@ pub async fn run(ctx: Context<'_>, bingo: Bingo, source: Source<'_>) -> Result<(
     } else {
         "Cancelled. Nothing was saved.".to_string()
     };
+    let mut update = CreateInteractionResponseMessage::new()
+        .content(text)
+        .components(Vec::new());
+    if !saving {
+        update = update.files(Vec::new()).embeds(Vec::new());
+    }
     press
-        .create_response(
-            ctx,
-            CreateInteractionResponse::UpdateMessage(
-                CreateInteractionResponseMessage::new()
-                    .content(text)
-                    .components(Vec::new()),
-            ),
-        )
+        .create_response(ctx, CreateInteractionResponse::UpdateMessage(update))
         .await?;
     Ok(())
-}
-
-/// A file name for an exported board: the bingo's name in lower case with anything but letters
-/// and digits turned into dashes.
-pub fn export_file_name(bingo_name: &str) -> String {
-    let slug: String = bingo_name
-        .to_lowercase()
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let slug = slug
-        .split('-')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    if slug.is_empty() {
-        "board.json".to_string()
-    } else {
-        format!("board-{slug}.json")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn export_file_names_keep_only_letters_and_digits() {
-        assert_eq!(export_file_name("Polling test"), "board-polling-test.json");
-        assert_eq!(export_file_name("  Summer '27!! "), "board-summer-27.json");
-        assert_eq!(export_file_name("!!!"), "board.json");
-    }
 }

@@ -29,6 +29,9 @@ CLAUDE.local.md
 # Local environment and secrets
 .env
 
+# Item icons fetched from the RuneScape Wiki
+/cache/
+
 
 # Added by cargo
 

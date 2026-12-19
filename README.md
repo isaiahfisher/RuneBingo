@@ -453,7 +453,7 @@ What happens:
 
 1. The bot reads the JSON and checks every tile against the board size and the stored items and sets.
 2. If anything is wrong, **nothing is saved**. The reply lists every problem with the tile it is in (up to 15, then a count of the rest), so you can fix them all at once.
-3. Otherwise you get a private preview of the board, drawn like `/board show`. **Save** stores every tile together; **Cancel**, or ten minutes without an answer, stores nothing.
+3. Otherwise you get a private preview of the board as the same picture `/board show` posts. **Save** stores every tile together and keeps the picture as a record; **Cancel**, or ten minutes without an answer, stores nothing and removes the preview.
 4. A board that already has tiles is never replaced. `/board create` refuses it, and if someone adds tiles while your preview is open, Save stores nothing and says so. Change an existing board with `/board edit` or `/tile set`.
 
 `/help topic:Board JSON format` explains the format inside Discord too, and `/board help` ends with the same pages.
@@ -496,7 +496,14 @@ Any other field is refused, so a misspelt key such as `"cuont"` is reported inst
 `/board export` writes any board in this format, so a quick way to start is to export a board, edit the file, and pass it to `/board create json_file:`.
 #### `/board show`
 
-Posts the board in the channel. It shows a grid, with each cell showing the tile's label or the name of its item or set, cut to fit, and a dot for an empty cell. Below it, one line per tile gives its cell (for example `R2 C3`), the label and what it asks for. A board with more than 12 columns, or a very large one, shows the lines without the grid. The footer says how many cells have a tile. If the board has no tiles, the reply is private and points to `/board create`.
+Posts the board in the channel as a picture, which is the board's full record:
+
+- The bingo's name and dates across the top. The dates run from the start to the last day of the bingo, the day before its end reset.
+- Row and column numbers (`R1`, `C1` …) that match the cells you type in `/tile set`.
+- In each filled cell: the tile's label, or its item or set name; the item icons; and a badge with the count it asks for, such as `×100`, `Any 2`, `3 different` or `Full set`. A single item asked for up to four times shows its icon that many times. A set shows its first four items by name.
+- Empty cells are drawn with a dashed outline.
+
+Icons come from the [RuneScape Wiki](#item-icons). An icon the bot has not fetched yet shows as a dashed placeholder, and appears in later pictures once it arrives. A board larger than 12 rows or columns, or a picture that fails to draw, is shown as text instead: a grid plus one line per tile. If the board has no tiles, the reply is private and points to `/board create`.
 
 | Option | Meaning |
 | --- | --- |
@@ -613,6 +620,8 @@ You need Rust (a recent stable toolchain), Docker, and a Discord application wit
    | `POLLER_ENABLED` | Optional, default `true`. Set to `false` to stop the bot polling the Adventurer's Log, for example while testing commands. |
    | `POLLER_MAX_PARALLEL` | Optional, default 5. How many players are fetched at once, 1 to 5. |
    | `POLLER_REQUESTS_PER_10S` | Optional, default 5. The most requests the bot starts in any 10 seconds, 1 to 5. |
+   | `ICONS_ENABLED` | Optional, default `true`. Set to `false` to draw board pictures without item icons and never contact the RuneScape Wiki. |
+   | `ICON_CACHE_DIR` | Optional, default `cache/icons`. Where fetched item icons are kept. It is created if missing, and is git-ignored. |
 
    `.env` is git-ignored. Never commit it.
 
@@ -649,6 +658,15 @@ While a bingo runs, the bot reads each signed-up player's Adventurer's Log and r
 - Also logged: players the API cannot find (a wrong name or a hidden log), failed requests (retried after 2 minutes), and polls whose whole 20-event feed is newer than the last poll, which means some events may have scrolled out unseen.
 - What the poller remembers between polls is held in memory. After a restart everyone is polled again at once, which is safe because a drop is never stored twice.
 
+### Item icons
+
+Board pictures show each item's inventory icon from the RuneScape Wiki, fetched through the wiki's API and kept on disk in `ICON_CACHE_DIR`.
+
+- At startup, and then once a day, the bot checks every stored item. It fetches icons it has never fetched, icons older than three weeks (so each is refreshed about once or twice a month), and names the wiki had no image for more than 12 hours ago.
+- Requests go one at a time with a short pause between them, identifying the bot as `RuneBingo/<version> wiki client`. A cold cache takes a few minutes to fill; each icon is about 1 KB.
+- A picture never waits more than 5 seconds for icons. Anything still missing is drawn as a placeholder, and the fetch carries on in the background.
+- An item whose wiki file is not named after it (`File:<item name>.png`) has no icon; it is logged and shows the placeholder.
+
 ## Development
 
 ```
@@ -679,6 +697,11 @@ More detail:
 - `CLAUDE.md` describes the code layout and conventions.
 - `docs/runescape-platform-api.md` has notes on the RuneScape Platform API.
 
+## Credits
+
+- Item icons are from the [RuneScape Wiki](https://runescape.wiki), fetched at runtime and never stored in this repository. RuneScape and its game art are © Jagex Ltd. This project is not affiliated with or endorsed by Jagex.
+- Board pictures use the [Inter](https://github.com/rsms/inter) and [Anton](https://github.com/googlefonts/AntonFont) fonts, both under the SIL Open Font License 1.1. The licences are in `assets/fonts`.
+
 ## License
 
-MIT. See `LICENSE`.
+MIT. See `LICENSE`. The fonts in `assets/fonts` keep their own licence (SIL OFL 1.1).
