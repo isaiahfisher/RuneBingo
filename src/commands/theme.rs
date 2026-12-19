@@ -13,8 +13,8 @@ use crate::db::catalog;
 use crate::db::themes::{self, SERVER_THEMES, SaveOutcome, ThemeRow};
 use crate::db::tiles;
 use crate::render::theme::{
-    FontChoice, LogoPosition, Preset, ThemeSettings, TileStyle, parse_settings, resolve,
-    settings_json,
+    BackgroundFit, FontChoice, LogoPosition, Preset, ThemeSettings, TileStyle, parse_settings,
+    resolve, settings_json,
 };
 use crate::state::{Context, Error};
 
@@ -58,6 +58,7 @@ pub struct QuickOptions {
     pub footer: Option<String>,
     pub show_dates: Option<bool>,
     pub tile_style: Option<TileStyle>,
+    pub background_fit: Option<BackgroundFit>,
 }
 
 /// Puts the quick options over theme settings. An empty `background`, `logo` or `footer`, or one
@@ -97,6 +98,9 @@ pub fn apply_quick(mut settings: ThemeSettings, quick: QuickOptions) -> ThemeSet
     }
     if quick.tile_style.is_some() {
         settings.tile_style = quick.tile_style;
+    }
+    if quick.background_fit.is_some() {
+        settings.background_fit = quick.background_fit;
     }
     settings
 }
@@ -395,7 +399,7 @@ pub async fn preview(
 /// Changing a theme keeps what you leave out; give `json` or `json_file` to start over from that
 /// JSON instead. Quick options go on top: `base` (a bot theme to start from), `title_font`,
 /// `background` and `logo` (images uploaded with `/theme upload`), `logo_position`, `footer`,
-/// `show_dates` and `tile_style`. Type `none` to remove a background, logo or footer. Give `bingo`
+/// `show_dates`, `tile_style` and `background_fit`. Type `none` to remove a background, logo or footer. Give `bingo`
 /// to see the result on its board. See `/theme show` for the JSON fields. Each server can keep 25
 /// themes. The reply is private.
 #[poise::command(
@@ -424,6 +428,8 @@ pub async fn save(
     #[description = "Show the bingo's dates under the title"] show_dates: Option<bool>,
     #[description = "Solid boxes, or outlines over the background (default with a background)"]
     tile_style: Option<TileStyle>,
+    #[description = "Extend the picture to the background's shape (default), or crop the art"]
+    background_fit: Option<BackgroundFit>,
     #[description = "A bingo to preview the theme on"]
     #[autocomplete = "autocomplete_bingo_name"]
     bingo: Option<String>,
@@ -473,6 +479,7 @@ pub async fn save(
             footer,
             show_dates,
             tile_style,
+            background_fit,
         },
     );
     let look = match resolve(&settings) {
@@ -570,7 +577,7 @@ pub async fn show(
 pub const THEME_FIELDS: &str = "**Fields** (all optional)\n\
     `base`: classic, parchment, panels or pirate · `title_font`: inter, anton, cinzel, pirata or playfair\n\
     `background_image`, `logo`: names of images uploaded with `/theme upload` · `logo_position`: top_left, top_right, top, bottom_left or bottom_right\n\
-    `footer`: up to 120 characters · `show_dates`: true or false · `tile_style`: solid or outline (default outline with a background image)\n\
+    `footer`: up to 120 characters · `show_dates`: true or false · `tile_style`: solid or outline (default outline with a background image) · `background_fit`: extend (default) or crop\n\
     `colors`: any of `background`, `title`, `subtitle`, `headers`, `cell`, `cell_border`, `empty_cell`, `cell_text`, `detail`, `badge`, `badge_text`, `done`, `done_border`, `progress`, `footer`, each like `#1E1F22` or `rgba(0, 0, 0, 0.6)`";
 
 /// Deletes one of this server's themes. Bingos using it go back to the classic look.

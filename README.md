@@ -626,12 +626,13 @@ Makes a theme for this server, or changes one. When changing a theme, what you l
 | `json`, `json_file` | The theme as JSON (see below). |
 | `base` | A bot theme to start from. |
 | `title_font` | Inter, Anton, Cinzel, Pirata One or Playfair Display (italic). |
-| `background` | An image uploaded with `/theme upload`, drawn over the whole picture behind the board and cropped to fill it. Type `none` to remove it. |
+| `background` | An image uploaded with `/theme upload`, drawn over the whole picture behind the board (see `background_fit`). Type `none` to remove it. |
 | `logo` | An uploaded image used as a logo, at most 300×150 pixels. Type `none` to remove it. |
 | `logo_position` | Top left (default), top right, above the title, bottom left or bottom right. |
 | `footer` | A line of up to 120 characters under the board, such as who hosts it. Type `none` to remove it. |
 | `show_dates` | Whether the bingo's dates appear under the title. |
 | `tile_style` | `Solid` (filled boxes) or `Outline` (tiles float over the background as outlines, with light text outlined in black so it reads over any art). The default is outline when the theme has a background image, and solid otherwise. |
+| `background_fit` | `Extend` (default): the picture takes the background's shape, so the whole image shows and the board sits centred on it, as on hand-made posters. A wide image gives a wide picture. `Crop`: the picture keeps the board's shape and the image is scaled to cover it, cutting off what spills over. Very thin or very tall images (wider than 3:1 or taller than 1:2.5) are always cropped. |
 | `bingo` | A bingo to preview the result on. |
 
 A background or logo this server has no image for is allowed and left out of pictures, with a warning, so a theme can be saved before its images are uploaded. Changing a theme changes every bingo using it.
@@ -648,6 +649,7 @@ Theme JSON uses the same fields, every one optional, and refuses fields it does 
   "footer": "Hosted by Black Sails",
   "show_dates": true,
   "tile_style": "outline",
+  "background_fit": "extend",
   "colors": { "cell": "rgba(20, 14, 8, 0.75)", "badge": "#9E2B22" }
 }
 ```

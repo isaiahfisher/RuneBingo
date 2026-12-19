@@ -4,7 +4,7 @@ use crate::db::tile_art::ArtPiece;
 use crate::render::fonts::Face;
 use crate::render::icon_layout::arrange;
 use crate::render::text::{FittedText, Measure, fit};
-use crate::render::theme::{Backdrop, BoxStyle, LogoPosition, TextStyle, Theme};
+use crate::render::theme::{Backdrop, BackgroundFit, BoxStyle, LogoPosition, TextStyle, Theme};
 use crate::render::view::{BoardView, CellState, CellView};
 
 /// The most rows or columns drawn as a picture. Larger boards are shown as text.
@@ -21,6 +21,10 @@ const PROGRESS_BAR: f32 = 6.0;
 
 /// The most a logo is enlarged, so a small upload does not turn to mush.
 const LOGO_MAX_SCALE: f32 = 2.0;
+
+/// The widest and tallest shapes (width over height) a picture takes from its background image.
+/// Art outside this range, such as a thin banner, is cropped instead.
+const EXTEND_RATIOS: std::ops::RangeInclusive<f32> = 0.4..=3.0;
 
 /// The native size assumed for an icon that is not available yet.
 const MISSING_ICON: (f32, f32) = (32.0, 32.0);
@@ -269,9 +273,21 @@ pub fn layout(
         .as_ref()
         .map(|name| ArtPiece::Image(name.clone()))
         .filter(|piece| icon_sizes.contains_key(piece));
+    let (canvas_width, canvas_height) = match background_image.as_ref() {
+        Some(piece) if theme.background_fit == BackgroundFit::Extend => {
+            let (art_width, art_height) = icon_sizes[piece];
+            extended(width, height, art_width / art_height.max(1.0))
+        }
+        _ => (width, height),
+    };
+    let dx = ((canvas_width - width) / 2.0).round();
+    let dy = ((canvas_height - height) / 2.0).round();
+    for shape in &mut shapes {
+        shift(shape, dx, dy);
+    }
     Ok(Scene {
-        width: width as u32,
-        height: height as u32,
+        width: canvas_width as u32,
+        height: canvas_height as u32,
         background: theme.background.clone(),
         background_image,
         backdrop: theme.backdrop,
@@ -412,6 +428,33 @@ fn fit_style(measure: &dyn Measure, text: &str, style: &TextStyle, width: f32) -
         style.max_lines,
         style.sizes,
     )
+}
+
+/// The canvas size that holds a `width` by `height` board and has the background's shape`ratio`,
+/// growing only one side. Outside [`EXTEND_RATIOS`] the board's own size is kept.
+fn extended(width: f32, height: f32, ratio: f32) -> (f32, f32) {
+    if !EXTEND_RATIOS.contains(&ratio) {
+        return (width, height);
+    }
+    if width / height < ratio {
+        ((height * ratio).ceil(), height)
+    } else {
+        (width, (width / ratio).ceil())
+    }
+}
+
+/// Moves a shape by whole pixels.
+fn shift(shape: &mut Shape, dx: f32, dy: f32) {
+    match shape {
+        Shape::Box { rect, .. } | Shape::Icon { rect, .. } => {
+            rect.x += dx;
+            rect.y += dy;
+        }
+        Shape::Text { x, y, .. } => {
+            *x += dx;
+            *y += dy;
+        }
+    }
 }
 
 /// A logo drawn smoothly at a position and size, rounded to whole pixels.
@@ -696,6 +739,7 @@ pub mod tests {
         theme.logo = Some(("Crest".to_string(), LogoPosition::TopLeft));
         theme.footer = Some("Hosted by Black Sails".to_string());
         theme.background_image = Some("Sea".to_string());
+        theme.background_fit = BackgroundFit::Crop;
         let plain = layout(
             &view(3, 3, Vec::new()),
             &Theme::classic(),
@@ -740,6 +784,33 @@ pub mod tests {
                 .iter()
                 .any(|shape| matches!(shape, Shape::Icon { .. }))
         );
+    }
+
+    #[test]
+    fn a_background_gives_the_picture_its_shape_unless_cropping_is_asked_for() {
+        let sizes = HashMap::from([(ArtPiece::Image("Sea".to_string()), (1200.0, 627.0))]);
+        let mut theme = Theme::classic();
+        theme.background_image = Some("Sea".to_string());
+        let plain = layout(
+            &view(3, 3, Vec::new()),
+            &Theme::classic(),
+            &FixedWidth,
+            &sizes,
+        )
+        .unwrap();
+
+        let wide = layout(&view(3, 3, Vec::new()), &theme, &FixedWidth, &sizes).unwrap();
+        theme.background_fit = BackgroundFit::Crop;
+        let cropped = layout(&view(3, 3, Vec::new()), &theme, &FixedWidth, &sizes).unwrap();
+
+        assert_eq!(wide.height, plain.height);
+        let ratio = wide.width as f32 / wide.height as f32;
+        assert!((ratio - 1200.0 / 627.0).abs() < 0.01, "{ratio}");
+        let offset = (wide.width - plain.width) as f32 / 2.0;
+        assert_eq!(boxes(&wide)[0].0.x, boxes(&plain)[0].0.x + offset.round());
+        assert_eq!((cropped.width, cropped.height), (plain.width, plain.height));
+        assert_eq!(extended(100.0, 100.0, 10.0), (100.0, 100.0));
+        assert_eq!(extended(100.0, 100.0, 0.5), (100.0, 200.0));
     }
 
     #[test]

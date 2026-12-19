@@ -65,6 +65,7 @@ pub struct Theme {
     pub background: String,
     pub backdrop: Backdrop,
     pub background_image: Option<String>,
+    pub background_fit: BackgroundFit,
     pub logo: Option<(String, LogoPosition)>,
     pub footer: Option<String>,
     pub show_dates: bool,
@@ -142,6 +143,16 @@ impl Preset {
     }
 }
 
+/// How a background image meets the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, poise::ChoiceParameter)]
+#[serde(rename_all = "lowercase")]
+pub enum BackgroundFit {
+    #[name = "Extend (picture takes the art's shape)"]
+    Extend,
+    #[name = "Crop (art is cut to the board's shape)"]
+    Crop,
+}
+
 /// How tiles are drawn over the background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, poise::ChoiceParameter)]
 #[serde(rename_all = "lowercase")]
@@ -203,6 +214,8 @@ pub struct ThemeSettings {
     pub show_dates: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tile_style: Option<TileStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_fit: Option<BackgroundFit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<Colors>,
 }
@@ -344,6 +357,9 @@ pub fn resolve(settings: &ThemeSettings) -> Result<Theme, Vec<String>> {
     if let Some(show) = settings.show_dates {
         theme.show_dates = show;
     }
+    if let Some(fit) = settings.background_fit {
+        theme.background_fit = fit;
+    }
     let outline = match settings.tile_style {
         Some(style) => style == TileStyle::Outline,
         None => theme.background_image.is_some(),
@@ -478,6 +494,7 @@ impl Theme {
             background: "#1E1F22".to_string(),
             backdrop: Backdrop::Plain,
             background_image: None,
+            background_fit: BackgroundFit::Extend,
             logo: None,
             footer: None,
             show_dates: true,
