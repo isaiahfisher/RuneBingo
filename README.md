@@ -725,7 +725,7 @@ You need Rust (a recent stable toolchain), Docker, and a Discord application wit
    | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` | Used by `docker-compose.yml` to create the database. Replace `change-me` with a long random password. |
    | `DATABASE_URL` | How the bot connects. The user, password, port and database name must match the values above. Use `127.0.0.1` rather than `localhost`: on Windows, `localhost` costs about two seconds per new connection. |
    | `DISCORD_TOKEN` | The bot token from the Discord Developer Portal. |
-   | `DEV_GUILD_ID` | Optional. A server ID for development. See below. |
+   | `DEV_GUILD_ID` | Optional. The development server, where commands still in testing appear. See below. |
    | `POLLER_ENABLED` | Optional, default `true`. Set to `false` to stop the bot polling the Adventurer's Log, for example while testing commands. |
    | `POLLER_MAX_PARALLEL` | Optional, default 5. How many players are fetched at once, 1 to 5. |
    | `POLLER_REQUESTS_PER_10S` | Optional, default 5. The most requests the bot starts in any 10 seconds, 1 to 5. |
@@ -741,12 +741,14 @@ You need Rust (a recent stable toolchain), Docker, and a Discord application wit
 
 ### Development server and command registration
 
-Slash commands can be registered in two ways:
+Commands come in two lists in `src/commands/mod.rs`:
 
-- **With `DEV_GUILD_ID` set**, the commands are registered only on that one server. They appear within seconds, which is what you want while developing. To get the ID, turn on Developer Mode in Discord's advanced settings, then copy the server ID from the server's menu.
-- **Without it**, the commands are registered globally, on every server the bot is in. Discord can take up to an hour to show global commands.
+- **Released** (`released()`): registered globally, on every server the bot is in. Discord can take up to an hour to show a change to global commands.
+- **In testing** (`in_testing()`): registered only on the server named by `DEV_GUILD_ID`, where they appear within seconds. They are left out of the `/help` command list. To release one, move it to `released()`.
 
-Leave `DEV_GUILD_ID` blank in production.
+To get a server ID, turn on Developer Mode in Discord's advanced settings, then copy the ID from the server's menu. Without `DEV_GUILD_ID`, commands in testing are not registered anywhere, so leave it blank in production.
+
+The bot registers both lists every time it starts, and the token decides which Discord application they belong to. Starting a development copy with the production token re-registers that copy's released commands for everyone, so test unreleased work under `in_testing()` or with a separate application.
 
 ### Scoring
 

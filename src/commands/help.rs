@@ -218,7 +218,10 @@ pub fn group_pages(group: &poise::Command<Data, Error>) -> Vec<String> {
 /// more.
 pub fn guide_pages(commands: &[poise::Command<Data, Error>]) -> Vec<String> {
     let mut list = String::from("**Commands**");
-    for command in commands.iter().filter(|command| command.name != HELP_NAME) {
+    for command in commands
+        .iter()
+        .filter(|command| command.name != HELP_NAME && !crate::commands::is_testing(command))
+    {
         let more = if command.subcommands.is_empty() {
             String::new()
         } else {
@@ -488,5 +491,22 @@ mod tests {
         assert!(list.contains("`/bingo help`"));
         assert!(list.contains("`/ping`"));
         assert!(!list.contains("`/help`:"));
+    }
+
+    #[test]
+    fn the_guide_leaves_out_commands_in_testing() {
+        let mut commands = crate::commands::all();
+        assert!(!commands.iter().any(crate::commands::is_testing));
+        let ping = commands
+            .iter_mut()
+            .find(|command| command.name == "ping")
+            .unwrap();
+        ping.category = Some(crate::commands::TESTING.into());
+
+        let pages = guide_pages(&commands);
+        let list = pages.last().unwrap();
+
+        assert!(!list.contains("`/ping`:"));
+        assert!(list.contains("`/bingo`:"));
     }
 }

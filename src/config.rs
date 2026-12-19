@@ -7,9 +7,9 @@ use crate::poller::PollerSettings;
 
 /// Runtime configuration, read once at startup from environment variables.
 ///
-/// `dev_guild_id` is optional: when set, slash commands are registered only to
-/// that guild (Discord server), which makes them appear instantly while developing.
-/// When absent, commands are registered globally.
+/// `dev_guild_id` is optional: it names the development server, the only guild (Discord server)
+/// where commands still in testing are registered. Released commands are always registered
+/// globally.
 pub struct Config {
     pub discord_token: String,
     pub database_url: String,
