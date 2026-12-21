@@ -4,8 +4,8 @@ use poise::futures_util::StreamExt;
 use poise::serenity_prelude as serenity;
 use serenity::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionCollector,
-    ComponentInteractionDataKind, CreateActionRow, CreateButton, CreateEmbed, CreateInputText,
-    CreateInteractionResponse, CreateInteractionResponseMessage, CreateModal, CreateSelectMenu,
+    ComponentInteractionDataKind, CreateActionRow, CreateAttachment, CreateButton, CreateEmbed,
+    CreateInputText, CreateInteractionResponse, CreateModal, CreateSelectMenu,
     CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse, InputTextStyle,
     ModalInteraction, ModalInteractionCollector,
 };
@@ -13,10 +13,11 @@ use serenity::{
 use crate::commands::board::editor::Editor;
 use crate::commands::board::grid::render_grid;
 use crate::commands::board::picker::{Menu, Picker};
+use crate::commands::board::picture::{checked_board_picture, missing_warning};
 use crate::commands::common::{Responder, close_message, plural};
 use crate::commands::tile::input::parse_tile_form;
 use crate::commands::tile::messages::cell_label;
-use crate::db::catalog;
+use crate::db::catalog::{self, Catalog};
 use crate::db::count_mode::CountMode;
 use crate::db::tiles::{self, Target};
 use crate::state::{Context, Error};
@@ -35,6 +36,9 @@ const AMOUNT_FORM: &str = "board-amount-form";
 const JUMP_FORM: &str = "board-jump-form";
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// The most cells listed in the warning about pictures that could not be drawn.
+const MAX_WARNING_LINES: usize = 5;
 
 /// Something the admin did in the editor: pressed a control, or sent one of its forms.
 enum Event {
@@ -80,17 +84,50 @@ fn select_row(menu: Menu) -> CreateActionRow {
     )
 }
 
+/// What the board picture above the editor shows: whether there is one, and the warning for
+/// pictures it could not draw.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Shown {
+    picture: bool,
+    warning: Option<String>,
+}
+
+/// A freshly drawn board picture, or `None` when drawing failed, and what it shows.
+struct Drawn {
+    file: Option<CreateAttachment>,
+    shown: Shown,
+}
+
+/// Draws the stored board as `/board show` does, with a warning for missing art.
+async fn draw_board(ctx: Context<'_>, editor: &Editor, catalog: &Catalog) -> Drawn {
+    let (file, missing, cells) =
+        checked_board_picture(ctx, &editor.bingo, &editor.tiles(), catalog).await;
+    let warning = (!cells.is_empty()).then(|| missing_warning(&cells, &missing, MAX_WARNING_LINES));
+    Drawn {
+        shown: Shown {
+            picture: file.is_some(),
+            warning,
+        },
+        file,
+    }
+}
+
 /// The embed and controls for the cell under the cursor.
 ///
-/// Discord allows five rows of controls: up to three picker menus, then the cell's settings, then
-/// moving and saving.
-fn screen(editor: &Editor, picker: &Picker) -> (CreateEmbed, Vec<CreateActionRow>) {
+/// With a board picture above it, the embed only describes the cell under the cursor; without one,
+/// because drawing failed, it starts with the board as a text grid. Discord allows five rows of
+/// controls: up to three picker menus, then the cell's settings, then moving and saving.
+fn screen(editor: &Editor, picker: &Picker, shown: &Shown) -> (CreateEmbed, Vec<CreateActionRow>) {
     let (row, column) = editor.cursor_cell();
     let rows = editor.bingo.board_rows.max(0) as usize;
     let columns = editor.bingo.board_columns.max(0) as usize;
-    let mut description = render_grid(rows, columns, &editor.preview_cells())
-        .map(|grid| format!("{grid}\n"))
-        .unwrap_or_default();
+    let mut description = if shown.picture {
+        String::new()
+    } else {
+        render_grid(rows, columns, &editor.preview_cells())
+            .map(|grid| format!("{grid}\n"))
+            .unwrap_or_default()
+    };
 
     let state = match (editor.existing().is_some(), editor.is_dirty()) {
         (_, true) => "● unsaved changes",
@@ -112,6 +149,11 @@ fn screen(editor: &Editor, picker: &Picker) -> (CreateEmbed, Vec<CreateActionRow
     }
     if let Some(notice) = &editor.notice {
         description.push_str(&format!("\n⚠️ {notice}"));
+    }
+    if let Some(warning) = &shown.warning {
+        description.push_str(&format!(
+            "\n\nSome pictures could not be drawn and show a placeholder. Add them with `/tile art`:\n{warning}"
+        ));
     }
 
     let embed = CreateEmbed::new()
@@ -257,27 +299,37 @@ fn apply_form(form: &ModalInteraction, editor: &mut Editor, picker: &mut Picker)
     }
 }
 
-/// Replaces the editor message with the current screen, answering the interaction directly.
-fn update_response(editor: &Editor, picker: &Picker) -> CreateInteractionResponse {
-    let (embed, components) = screen(editor, picker);
-    CreateInteractionResponse::UpdateMessage(
-        CreateInteractionResponseMessage::new()
-            .embed(embed)
-            .components(components),
-    )
+/// The edit that shows the current screen. `redrawn` is `None` when the board was not drawn again,
+/// which leaves the picture as it is; a fresh drawing replaces it, and a failed one removes it.
+fn screen_edit(
+    editor: &Editor,
+    picker: &Picker,
+    shown: &Shown,
+    redrawn: Option<Option<CreateAttachment>>,
+) -> EditInteractionResponse {
+    let (embed, components) = screen(editor, picker, shown);
+    let edit = EditInteractionResponse::new()
+        .embed(embed)
+        .components(components);
+    match redrawn {
+        Some(Some(file)) => edit.new_attachment(file),
+        Some(None) => edit.clear_attachments(),
+        None => edit,
+    }
 }
 
-/// Saves or clears the cell under the cursor and records what happened in the notice.
+/// Saves or clears the cell under the cursor and records what happened in the notice. Returns
+/// whether the stored board changed.
 ///
 /// # Errors
 /// Returns an error if the database rejects the change.
-async fn store(pool: &sqlx::PgPool, custom_id: &str, editor: &mut Editor) -> anyhow::Result<()> {
+async fn store(pool: &sqlx::PgPool, custom_id: &str, editor: &mut Editor) -> anyhow::Result<bool> {
     if custom_id == CLEAR {
         let (row, column) = editor.cursor_cell();
         tiles::clear(pool, editor.bingo.id, row, column).await?;
         editor.cleared();
         editor.notice = Some(format!("Cleared {}.", cell_label(row, column)));
-        return Ok(());
+        return Ok(true);
     }
     match editor.build() {
         Ok(new_tile) => {
@@ -289,10 +341,13 @@ async fn store(pool: &sqlx::PgPool, custom_id: &str, editor: &mut Editor) -> any
             } else {
                 format!("Saved {cell}, the last cell. Press Done when you are finished.")
             });
+            Ok(true)
         }
-        Err(message) => editor.notice = Some(message),
+        Err(message) => {
+            editor.notice = Some(message);
+            Ok(false)
+        }
     }
-    Ok(())
 }
 
 /// Runs the board editor until the admin presses Done or leaves it idle for fifteen minutes.
@@ -302,26 +357,36 @@ async fn store(pool: &sqlx::PgPool, custom_id: &str, editor: &mut Editor) -> any
 /// Every save is written to the database at once and the cursor moves on, so nothing is lost if
 /// the editor is closed or the bot restarts.
 ///
-/// The item catalog is loaded once, so menu presses are answered at once from memory. Save and
-/// Clear acknowledge the press before touching the database, so Discord's three-second limit is
-/// never at risk. Forms are opened without waiting for them: a sent form arrives as its own event,
-/// and a dismissed one simply never does, so the editor keeps answering every other control.
+/// The board picture `/board show` draws sits above the editor. It is drawn when the editor
+/// opens and again after each Save or Clear, the only presses that change the stored board;
+/// moving and picking leave it as it is, and the cell under the cursor is described in the embed.
+/// When drawing fails the embed shows the board as a text grid instead.
+///
+/// Every press and sent form is acknowledged first, then the message is edited, so drawing and
+/// the database never put Discord's three-second limit at risk, and an edit that does not redraw
+/// leaves the picture in place. Forms are opened without waiting for them: a sent form arrives as
+/// its own event, and a dismissed one simply never does, so the editor keeps answering every other
+/// control. The item catalog is loaded once, so menu presses are answered from memory.
 ///
 /// # Errors
 /// Returns an error if the database or Discord rejects a request.
 pub async fn run(ctx: Context<'_>, mut editor: Editor) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
     let pool = &ctx.data().db;
-    let mut picker = Picker::new(catalog::load(pool).await?);
+    let catalog = catalog::load(pool).await?;
+    let mut picker = Picker::new(catalog.clone());
 
-    let (embed, components) = screen(&editor, &picker);
-    let reply = ctx
-        .send(
-            poise::CreateReply::default()
-                .embed(embed)
-                .components(components)
-                .ephemeral(true),
-        )
-        .await?;
+    let drawn = draw_board(ctx, &editor, &catalog).await;
+    let mut shown = drawn.shown;
+    let (embed, components) = screen(&editor, &picker, &shown);
+    let mut opening = poise::CreateReply::default()
+        .embed(embed)
+        .components(components)
+        .ephemeral(true);
+    if let Some(file) = drawn.file {
+        opening = opening.attachment(file);
+    }
+    let reply = ctx.send(opening).await?;
     let message_id = reply.message().await?.id;
     let author = ctx.author().id;
     let mut presses = Box::pin(
@@ -349,12 +414,12 @@ pub async fn run(ctx: Context<'_>, mut editor: Editor) -> Result<(), Error> {
         };
         editor.notice = None;
 
-        match event {
+        let mut redrawn = None;
+        let responder = match event {
             Event::Form(form) => {
+                form.defer(ctx).await?;
                 apply_form(&form, &mut editor, &mut picker);
-                form.create_response(ctx, update_response(&editor, &picker))
-                    .await?;
-                last = Some(Responder::Modal(form));
+                Responder::Modal(form)
             }
             Event::Press(press) => {
                 let custom_id = press.data.custom_id.clone();
@@ -365,19 +430,14 @@ pub async fn run(ctx: Context<'_>, mut editor: Editor) -> Result<(), Error> {
                     last = Some(Responder::Component(press));
                     continue;
                 }
+                press.defer(ctx).await?;
                 match custom_id.as_str() {
                     SAVE | CLEAR => {
-                        press.defer(ctx).await?;
-                        store(pool, &custom_id, &mut editor).await?;
-                        let (embed, components) = screen(&editor, &picker);
-                        press
-                            .edit_response(
-                                ctx,
-                                EditInteractionResponse::new()
-                                    .embed(embed)
-                                    .components(components),
-                            )
-                            .await?;
+                        if store(pool, &custom_id, &mut editor).await? {
+                            let drawn = draw_board(ctx, &editor, &catalog).await;
+                            shown = drawn.shown;
+                            redrawn = Some(drawn.file);
+                        }
                     }
                     DONE => {
                         let message = format!(
@@ -387,42 +447,37 @@ pub async fn run(ctx: Context<'_>, mut editor: Editor) -> Result<(), Error> {
                             plural(editor.cells() as i64, "cell"),
                         );
                         press
-                            .create_response(
+                            .edit_response(
                                 ctx,
-                                CreateInteractionResponse::UpdateMessage(
-                                    CreateInteractionResponseMessage::new()
-                                        .embed(closing_screen("Board editor closed", &message))
-                                        .components(Vec::new()),
-                                ),
+                                EditInteractionResponse::new()
+                                    .embed(closing_screen("Board editor closed", &message))
+                                    .components(Vec::new()),
                             )
                             .await?;
                         return Ok(());
                     }
+                    MODE => editor.toggle_mode(),
+                    PREVIOUS => {
+                        editor.previous();
+                    }
                     other => {
-                        match other {
-                            MODE => editor.toggle_mode(),
-                            PREVIOUS => {
-                                editor.previous();
-                            }
-                            _ => {
-                                if let ComponentInteractionDataKind::StringSelect { values } =
-                                    &press.data.kind
-                                {
-                                    let value = values.first().map(String::as_str).unwrap_or("");
-                                    if let Some(target) = picker.handle(other, value) {
-                                        editor.pick(target);
-                                    }
-                                }
+                        if let ComponentInteractionDataKind::StringSelect { values } =
+                            &press.data.kind
+                        {
+                            let value = values.first().map(String::as_str).unwrap_or("");
+                            if let Some(target) = picker.handle(other, value) {
+                                editor.pick(target);
                             }
                         }
-                        press
-                            .create_response(ctx, update_response(&editor, &picker))
-                            .await?;
                     }
                 }
-                last = Some(Responder::Component(press));
+                Responder::Component(press)
             }
-        }
+        };
+        responder
+            .edit(ctx, screen_edit(&editor, &picker, &shown, redrawn))
+            .await?;
+        last = Some(responder);
     }
 
     close_message(
@@ -472,6 +527,31 @@ mod tests {
         assert_eq!(
             requirement_text(&editor),
             "2 different from **Hilts** (a set of 4)"
+        );
+    }
+
+    fn description(shown: &Shown) -> String {
+        let picker = Picker::new(crate::db::catalog::Catalog::default());
+        let (embed, _) = screen(&editor(), &picker, shown);
+        serde_json::to_value(&embed).unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn the_text_grid_is_shown_only_without_a_board_picture() {
+        let without = description(&Shown::default());
+        let with = description(&Shown {
+            picture: true,
+            warning: Some("⚠️ `R1 C1`: no wiki icon for `Mystery`".to_string()),
+        });
+
+        assert!(without.starts_with("```"), "{without}");
+        assert!(with.starts_with("**R1 C1** · cell 1 of"), "{with}");
+        assert!(!with.contains("```"));
+        assert!(
+            with.ends_with("Add them with `/tile art`:\n⚠️ `R1 C1`: no wiki icon for `Mystery`")
         );
     }
 

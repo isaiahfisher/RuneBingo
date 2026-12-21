@@ -284,6 +284,24 @@ pub(crate) enum Responder {
     Modal(Box<ModalInteraction>),
 }
 
+impl Responder {
+    /// Edits the message the interaction belongs to. Attachments are only touched when `edit`
+    /// sets them, unlike an update-message reply, which always replaces them.
+    ///
+    /// # Errors
+    /// Returns an error if Discord rejects the edit.
+    pub(crate) async fn edit(
+        &self,
+        ctx: Context<'_>,
+        edit: EditInteractionResponse,
+    ) -> Result<serenity::Message, serenity::Error> {
+        match self {
+            Responder::Component(interaction) => interaction.edit_response(ctx, edit).await,
+            Responder::Modal(interaction) => interaction.edit_response(ctx, edit).await,
+        }
+    }
+}
+
 /// Replaces a message's content with a closing embed and removes its controls.
 ///
 /// Tries the latest interaction first, since the original command's token expires 15 minutes
@@ -301,8 +319,7 @@ pub(crate) async fn close_message(
             .components(Vec::new())
     };
     let edited = match last {
-        Some(Responder::Component(interaction)) => interaction.edit_response(ctx, edit()).await,
-        Some(Responder::Modal(interaction)) => interaction.edit_response(ctx, edit()).await,
+        Some(responder) => responder.edit(ctx, edit()).await,
         None => Err(serenity::Error::Other("no interaction to edit through")),
     };
     if edited.is_ok() {

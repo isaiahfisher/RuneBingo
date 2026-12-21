@@ -552,7 +552,7 @@ Both open the same private editor, which works through the board one cell at a t
 | --- | --- |
 | `bingo` | The bingo. Suggestions appear as you type. |
 
-The message shows a grid of the board with a `>` marking the cell you are on, then what that cell holds. For each cell:
+The message shows the board as the same picture `/board show` posts, then the cell you are on and what it holds. The picture is drawn again after each **Save** or **Clear**, so it always shows the stored board; moving between cells and picking a drop only change the text under it. Pictures the bot cannot find are listed by cell, as in `/board create`. When the board cannot be drawn (larger than 12 rows or columns, or a drawing failure), the message shows a text grid instead, with a `>` marking the cell you are on. For each cell:
 
 1. **Pick the drop** with the menus, which narrow it down in steps:
    - The first menu, **Where is the drop from?**, chooses a group: the boss sets, split alphabetically into groups that fit one menu (for example *Bosses: Amascut to Kalphite Queen*), **Other item sets** (sets that are not one boss's drops, such as ring, heart and pet sets and sets made with `/itemset build`), and **Other items** (items in no boss set). A boss set is an item set whose name ends in "drops".

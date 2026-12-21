@@ -71,6 +71,12 @@ impl Editor {
         self.slots.iter().flatten().count()
     }
 
+    /// The stored tiles in board order, as the board picture draws them. Unsaved changes to the
+    /// cell under the cursor are not included.
+    pub fn tiles(&self) -> Vec<Tile> {
+        self.slots.iter().flatten().cloned().collect()
+    }
+
     /// The cursor as a one-based position in board order, for example 7 for the seventh cell.
     pub fn position(&self) -> usize {
         self.cursor + 1
@@ -465,6 +471,26 @@ mod tests {
         assert_eq!(preview[1].as_deref(), Some("Hunt"));
         assert_eq!(preview[2].as_deref(), Some(">Core"));
         assert_eq!(preview[3], None);
+    }
+
+    #[test]
+    fn the_tiles_are_the_stored_ones_without_unsaved_changes() {
+        let mut editor = editor(
+            vec![tile(1, 2, item(2, "b")), tile(0, 0, item(1, "a"))],
+            false,
+        );
+        editor.pick(item(9, "unsaved"));
+        editor.saved(tile(0, 0, item(3, "c")));
+        editor.next();
+        editor.pick(item(9, "unsaved"));
+
+        let cells: Vec<(i32, i32, String)> = editor
+            .tiles()
+            .iter()
+            .map(|tile| (tile.row, tile.column, tile.name().to_string()))
+            .collect();
+
+        assert_eq!(cells, [(0, 0, "c".to_string()), (1, 2, "b".to_string())]);
     }
 
     #[test]
