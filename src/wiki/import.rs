@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::db::item_sets::BOSS_PETS_SET;
 use crate::runescape::events::clean_item_name;
 use crate::wiki::WikiClient;
 use crate::wiki::parse::{self, Section};
@@ -20,9 +21,6 @@ const PETS_PAGE: &str = "Boss pets";
 /// The section of [`PETS_PAGE`] listing pets that unlock from an item drop. Pets unlocked any
 /// other way have no item for the Adventurer's Log to report, so they are not imported.
 const PETS_SECTION: &str = "Boss pets unlocked by item drops";
-
-/// The set every pet unlock item is added to, whatever its boss.
-const BOSS_PETS_SET: &str = "Boss pets";
 
 /// Where the generated seed is written when no path is given.
 const DEFAULT_OUTPUT: &str = "seeds/wiki_items.sql";
@@ -163,6 +161,10 @@ const FIXED_SETS: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+
+/// Items added to a boss's set by hand, for uniques its page lists outside the sections the
+/// import reads, such as hard mode drops.
+const EXTRA_SET_ITEMS: &[(&str, &str)] = &[("Arch-Glacor drops", "Frozen core of Leng")];
 
 /// Items imported without any set.
 const LOOSE_ITEMS: &[&str] = &[
@@ -387,6 +389,9 @@ pub async fn run(output: Option<PathBuf>) -> Result<()> {
         for item in *items {
             catalog.add(Some(set), item);
         }
+    }
+    for (set, item) in EXTRA_SET_ITEMS {
+        catalog.add(Some(set), item);
     }
     for item in LOOSE_ITEMS {
         catalog.add(None, item);

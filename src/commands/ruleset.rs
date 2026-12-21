@@ -19,6 +19,8 @@ pub enum RulesetChoice {
     BlackoutBonus,
     #[name = "Drop counted only once"]
     DropCountedOnlyOnce,
+    #[name = "Pets only on pet tiles"]
+    PetsOnlyOnPetTiles,
 }
 
 impl From<RulesetChoice> for RulesetKind {
@@ -28,6 +30,7 @@ impl From<RulesetChoice> for RulesetKind {
             RulesetChoice::ColumnBonus => RulesetKind::ColumnBonus,
             RulesetChoice::BlackoutBonus => RulesetKind::BlackoutBonus,
             RulesetChoice::DropCountedOnlyOnce => RulesetKind::DropCountedOnlyOnce,
+            RulesetChoice::PetsOnlyOnPetTiles => RulesetKind::PetsOnlyOnPetTiles,
         }
     }
 }
@@ -212,6 +215,15 @@ mod tests {
         assert_eq!(
             ruleset_from(RulesetKind::DropCountedOnlyOnce, None),
             Ok(Ruleset::DropCountedOnlyOnce)
+        );
+        assert_eq!(
+            ruleset_from(RulesetKind::PetsOnlyOnPetTiles, None),
+            Ok(Ruleset::PetsOnlyOnPetTiles)
+        );
+        assert!(
+            ruleset_from(RulesetKind::PetsOnlyOnPetTiles, Some(1))
+                .unwrap_err()
+                .contains("takes no points")
         );
         assert!(
             ruleset_from(RulesetKind::DropCountedOnlyOnce, Some(2))

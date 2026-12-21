@@ -561,3 +561,47 @@ fn teams_level_on_points_and_time_share_a_rank() {
         .collect();
     assert_eq!(order, [("Alpha", 1), ("Beta", 1), ("Gamma", 3)]);
 }
+
+/// A set tile counting items, whose set holds all of them.
+fn set_tile(id: i64, cell: (i32, i32), items: &[i64], mode: CountMode, required: i32) -> BoardTile {
+    let mut board_tile = tile(id, cell, items, mode, required);
+    board_tile.tile.target = Target::Set {
+        id: id * 100,
+        name: format!("set {id}"),
+        size: items.len() as i64,
+    };
+    board_tile
+}
+
+#[test]
+fn excluding_pets_strips_them_from_boss_sets_only() {
+    let pets: HashSet<i64> = [7, 8].into_iter().collect();
+    let mut scoring = input(
+        vec![
+            set_tile(1, (0, 0), &[1, 2, 3, 7], CountMode::Total, 3),
+            set_tile(2, (0, 1), &[1, 2, 3, 7], CountMode::Distinct, 4),
+            set_tile(3, (0, 2), &[7, 8], CountMode::Total, 1),
+            tile(4, (1, 0), &[7], CountMode::Total, 1),
+            set_tile(5, (1, 1), &[4, 5, 6, 7], CountMode::Distinct, 2),
+        ],
+        vec![team(1, "Red")],
+        vec![drop_of(1, "A", Some(1), 7, "2026-12-18T10:00:00Z")],
+    );
+
+    scoring.board.exclude_pets(&pets);
+
+    let tiles = &scoring.board.tiles;
+    assert_eq!(tiles[0].items, [1, 2, 3].into_iter().collect());
+    assert_eq!(tiles[0].tile.required_count, 3);
+    assert!(matches!(tiles[0].tile.target, Target::Set { size: 3, .. }));
+    assert_eq!(tiles[1].tile.required_count, 3);
+    assert_eq!(tiles[2].items, [7, 8].into_iter().collect());
+    assert_eq!(tiles[3].items, [7].into_iter().collect());
+    assert_eq!(tiles[4].tile.required_count, 2);
+    assert_eq!(scoring.board.tiles_for(7), [3, 4]);
+
+    let scored = score(&scoring);
+    let red = scored.team(1).unwrap();
+    assert_eq!(red.tiles_done, 2);
+    assert_eq!(scored.drop_tiles[&1], [3, 4]);
+}

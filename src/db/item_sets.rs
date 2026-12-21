@@ -1,8 +1,31 @@
+use std::collections::HashSet;
+
 use anyhow::{Context, Result, bail};
 use sqlx::PgPool;
 
 use crate::db::contains_pattern;
 use crate::db::items::Item;
+
+/// The set holding every boss pet's unlock item. The wiki import fills it, and the
+/// pets-only-on-pet-tiles ruleset reads it to tell which items are pets.
+pub const BOSS_PETS_SET: &str = "Boss pets";
+
+/// The ids of the items in [`BOSS_PETS_SET`], or none if that set does not exist.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn pet_item_ids(pool: &PgPool) -> Result<HashSet<i64>> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT si.item_id FROM pvm_bingo.item_set_items si
+         JOIN pvm_bingo.item_sets s ON s.id = si.item_set_id
+         WHERE LOWER(s.name) = LOWER($1)",
+    )
+    .bind(BOSS_PETS_SET)
+    .fetch_all(pool)
+    .await
+    .context("failed to read the boss pet items")?;
+    Ok(ids.into_iter().collect())
+}
 
 /// An item set with the number of items it holds, as shown in listings.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]

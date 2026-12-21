@@ -269,6 +269,7 @@ Rulesets change how a bingo is scored. Any number can be switched on together, a
 | **Column bonus** | The same for each column. |
 | **Blackout bonus** | Bonus points for finishing every tile on the board. |
 | **Drop counted only once** | A drop that fits more than one tile counts for only one of them. See [`/drop claim`](#drop-claim). |
+| **Pets only on pet tiles** | A boss pet counts only toward a tile asking for that pet, or for a set made only of pets such as `Boss pets`. It no longer counts toward its boss's drop set, so "3 drops from Telos drops" means 3 uniques. A different-items tile asking for a whole boss set asks for every item but the pet. Pets are the items in the `Boss pets` set. |
 
 #### `/bingo ruleset add`
 
@@ -276,7 +277,7 @@ Rulesets change how a bingo is scored. Any number can be switched on together, a
 | --- | --- |
 | `bingo` | The bingo. It must not have started. |
 | `ruleset` | The ruleset to switch on. |
-| `points` | Optional, bonuses only. The bonus points, 1 to 100000. Default 1. Giving points to **Drop counted only once** is refused. |
+| `points` | Optional, bonuses only. The bonus points, 1 to 100000. Default 1. Giving points to **Drop counted only once** or **Pets only on pet tiles** is refused. |
 
 Adding a ruleset that is already on replaces its points.
 
@@ -904,6 +905,7 @@ The bot registers both lists every time it starts, and the token decides which D
 - Every completed tile is worth **1 point**. A tile is done when the team has the number of drops it asks for, or the number of different items for a different-items tile. Drops from every player on the team add up.
 - Drops count for the team the player is on **now**, so a player moved to another team takes their drops with them. A player on no team scores for nobody. Drops recorded before a player was removed still count.
 - Without the **Drop counted only once** ruleset, a drop counts for every tile it fits.
+- A boss pet fits its boss's drop set too, unless the bingo uses **Pets only on pet tiles**.
 - Rulesets can add bonus points for rows, columns and a blackout; see [`/bingo ruleset`](#bingo-ruleset).
 - Teams are ranked by points, then by who reached their score first: the time of the drop that earned their latest point.
 - Scores are worked out from the recorded drops each time a command runs, so a changed tile or a removed player shows up straight away.

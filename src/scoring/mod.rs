@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 
-use crate::db::tiles::Tile;
+use crate::db::count_mode::CountMode;
+use crate::db::tiles::{Target, Tile};
 use crate::scoring::progress::{TileProgress, tile_progress};
 use crate::scoring::rulesets::Ruleset;
 
@@ -34,6 +35,29 @@ impl Board {
             .filter(|tile| tile.items.contains(&item_id))
             .map(|tile| tile.tile.id)
             .collect()
+    }
+
+    /// Takes boss pets out of the items set tiles count, for [Ruleset::PetsOnlyOnPetTiles].
+    ///
+    /// A tile asking for one item keeps it, pet or not, and so does a set tile whose items are all
+    /// pets, such as the Boss pets set. Every other set tile loses its pets, and its set size
+    /// shrinks to match. A different-items tile that would then ask for more items than its set
+    /// still holds asks for all of them instead, so a full-set tile stays possible.
+    pub fn exclude_pets(&mut self, pets: &HashSet<i64>) {
+        for board_tile in &mut self.tiles {
+            if !board_tile.tile.target.is_set() || board_tile.items.is_subset(pets) {
+                continue;
+            }
+            board_tile.items.retain(|item| !pets.contains(item));
+            let left = board_tile.items.len() as i64;
+            if let Target::Set { size, .. } = &mut board_tile.tile.target {
+                *size = left;
+            }
+            if board_tile.tile.count_mode == CountMode::Distinct {
+                let left = i32::try_from(left).unwrap_or(i32::MAX);
+                board_tile.tile.required_count = board_tile.tile.required_count.min(left);
+            }
+        }
     }
 }
 

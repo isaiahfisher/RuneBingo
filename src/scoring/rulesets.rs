@@ -12,7 +12,8 @@ pub const DEFAULT_BONUS_POINTS: i64 = 1;
 /// A scoring rule a bingo can switch on. Any number can be combined, at most one of each kind.
 ///
 /// Rulesets change scoring at fixed steps. The bonuses add awards after tile progress is known.
-/// `DropCountedOnlyOnce` changes which tiles a drop counts toward before progress is worked out.
+/// `DropCountedOnlyOnce` changes which tiles a drop counts toward before progress is worked out,
+/// and `PetsOnlyOnPetTiles` changes which items each tile counts, through [`crate::scoring::Board::exclude_pets`].
 /// Each is stored as its [`RulesetKind`] plus a JSON object of settings, so a new ruleset with
 /// different settings needs no new columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub enum Ruleset {
     ColumnBonus { points: i64 },
     BlackoutBonus { points: i64 },
     DropCountedOnlyOnce,
+    PetsOnlyOnPetTiles,
 }
 
 /// Which ruleset, without its settings. This is what the `kind` column stores.
@@ -30,6 +32,7 @@ pub enum RulesetKind {
     ColumnBonus,
     BlackoutBonus,
     DropCountedOnlyOnce,
+    PetsOnlyOnPetTiles,
 }
 
 impl RulesetKind {
@@ -40,6 +43,7 @@ impl RulesetKind {
             RulesetKind::ColumnBonus => "column_bonus",
             RulesetKind::BlackoutBonus => "blackout_bonus",
             RulesetKind::DropCountedOnlyOnce => "drop_counted_only_once",
+            RulesetKind::PetsOnlyOnPetTiles => "pets_only_on_pet_tiles",
         }
     }
 
@@ -50,6 +54,7 @@ impl RulesetKind {
             RulesetKind::ColumnBonus,
             RulesetKind::BlackoutBonus,
             RulesetKind::DropCountedOnlyOnce,
+            RulesetKind::PetsOnlyOnPetTiles,
         ]
         .into_iter()
         .find(|kind| kind.as_str() == value)
@@ -62,12 +67,16 @@ impl RulesetKind {
             RulesetKind::ColumnBonus => "Column bonus",
             RulesetKind::BlackoutBonus => "Blackout bonus",
             RulesetKind::DropCountedOnlyOnce => "Drop counted only once",
+            RulesetKind::PetsOnlyOnPetTiles => "Pets only on pet tiles",
         }
     }
 
     /// Whether the ruleset takes a number of bonus points.
     pub fn has_points(self) -> bool {
-        !matches!(self, RulesetKind::DropCountedOnlyOnce)
+        !matches!(
+            self,
+            RulesetKind::DropCountedOnlyOnce | RulesetKind::PetsOnlyOnPetTiles
+        )
     }
 
     /// Builds the ruleset from its kind and, for a bonus, the points to give.
@@ -77,6 +86,7 @@ impl RulesetKind {
             RulesetKind::ColumnBonus => Ruleset::ColumnBonus { points },
             RulesetKind::BlackoutBonus => Ruleset::BlackoutBonus { points },
             RulesetKind::DropCountedOnlyOnce => Ruleset::DropCountedOnlyOnce,
+            RulesetKind::PetsOnlyOnPetTiles => Ruleset::PetsOnlyOnPetTiles,
         }
     }
 }
@@ -89,6 +99,7 @@ impl Ruleset {
             Ruleset::ColumnBonus { .. } => RulesetKind::ColumnBonus,
             Ruleset::BlackoutBonus { .. } => RulesetKind::BlackoutBonus,
             Ruleset::DropCountedOnlyOnce => RulesetKind::DropCountedOnlyOnce,
+            Ruleset::PetsOnlyOnPetTiles => RulesetKind::PetsOnlyOnPetTiles,
         }
     }
 
@@ -98,7 +109,7 @@ impl Ruleset {
             Ruleset::RowBonus { points }
             | Ruleset::ColumnBonus { points }
             | Ruleset::BlackoutBonus { points } => Some(points),
-            Ruleset::DropCountedOnlyOnce => None,
+            Ruleset::DropCountedOnlyOnce | Ruleset::PetsOnlyOnPetTiles => None,
         }
     }
 
@@ -150,6 +161,10 @@ impl Ruleset {
             Ruleset::DropCountedOnlyOnce => {
                 "A drop that fits several tiles counts for one, chosen with /drop claim".to_string()
             }
+            Ruleset::PetsOnlyOnPetTiles => {
+                "A boss pet counts only toward a tile asking for that pet or for a set of pets, not toward its boss's drop set"
+                    .to_string()
+            }
         }
     }
 
@@ -180,7 +195,7 @@ impl Ruleset {
                 })
                 .into_iter()
                 .collect(),
-            Ruleset::DropCountedOnlyOnce => Vec::new(),
+            Ruleset::DropCountedOnlyOnce | Ruleset::PetsOnlyOnPetTiles => Vec::new(),
         }
     }
 }

@@ -371,3 +371,32 @@ async fn the_tile_items_view_expands_direct_and_set_tiles(pool: PgPool) {
     assert_eq!(tile_item_ids(&pool, direct).await, vec![wand]);
     assert_eq!(tile_item_ids(&pool, grouped).await, vec![helmet, body]);
 }
+
+#[sqlx::test]
+async fn the_pet_rule_is_stored_and_pets_come_from_the_boss_pets_set(pool: PgPool) {
+    let bingo_id = bingo(&pool, "Pets").await;
+    crate::db::rulesets::add(
+        &pool,
+        bingo_id,
+        crate::scoring::rulesets::Ruleset::PetsOnlyOnPetTiles,
+        1,
+    )
+    .await
+    .unwrap();
+    let pet = item(&pool, "Example pet").await;
+    let unique = item(&pool, "Example unique").await;
+    let pets = item_set(&pool, "boss pets").await.unwrap();
+    let boss = item_set(&pool, "Example boss drops").await.unwrap();
+    add_to_set(&pool, pets, pet).await.unwrap();
+    add_to_set(&pool, boss, pet).await.unwrap();
+    add_to_set(&pool, boss, unique).await.unwrap();
+
+    assert_eq!(
+        crate::db::rulesets::list(&pool, bingo_id).await.unwrap(),
+        [crate::scoring::rulesets::Ruleset::PetsOnlyOnPetTiles]
+    );
+    assert_eq!(
+        crate::db::item_sets::pet_item_ids(&pool).await.unwrap(),
+        [pet].into_iter().collect()
+    );
+}

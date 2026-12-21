@@ -101,6 +101,7 @@ const GUIDE: [&str; 4] = [
     "**Scoring**\n\
      - Every completed tile is worth 1 point. Drops from everyone on the team add up.\n\
      - A drop counts for every tile it fits, unless the bingo uses **Drop counted only once**.\n\
+     - A boss pet also counts toward its boss's drop set, unless the bingo uses **Pets only on pet tiles**; then it counts only on tiles asking for pets.\n\
      - Rulesets can add bonus points for every completed row, every completed column, and finishing the whole board.\n\
      - Teams are ranked by points, then by who reached their score first.\n\
      - When a bingo ends, every player is polled one last time within about 10 minutes, so late drops still count.",

@@ -5,7 +5,8 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use crate::db::bingos::Bingo;
-use crate::db::{claims, rulesets, tiles};
+use crate::db::{claims, item_sets, rulesets, tiles};
+use crate::scoring::rulesets::Ruleset;
 use crate::scoring::{Board, BoardTile, RecordedDrop, ScoringInput, TeamInfo};
 
 #[derive(sqlx::FromRow)]
@@ -25,7 +26,8 @@ struct DropRow {
 /// by name, every recorded drop of its players oldest first, its rulesets and its claims.
 ///
 /// Drops of removed players are included, because drops recorded before a removal still count.
-/// Drops an admin removed are left out. A player with no linked name is shown by their Discord
+/// Drops an admin removed are left out. With [`Ruleset::PetsOnlyOnPetTiles`] on, the board's set
+/// tiles already have the boss pets taken out, so every use of the board follows the rule. A player with no linked name is shown by their Discord
 /// mention.
 ///
 /// # Errors
@@ -68,18 +70,24 @@ pub async fn load(pool: &PgPool, bingo: &Bingo) -> Result<ScoringInput> {
     .await
     .with_context(|| format!("failed to read the drops of bingo {}", bingo.id))?;
 
+    let rulesets = rulesets::list(pool, bingo.id).await?;
+    let mut board = Board {
+        rows: bingo.board_rows,
+        columns: bingo.board_columns,
+        tiles: placed
+            .into_iter()
+            .map(|tile| BoardTile {
+                items: items_by_tile.remove(&tile.id).unwrap_or_default(),
+                tile,
+            })
+            .collect(),
+    };
+    if rulesets.contains(&Ruleset::PetsOnlyOnPetTiles) {
+        board.exclude_pets(&item_sets::pet_item_ids(pool).await?);
+    }
+
     Ok(ScoringInput {
-        board: Board {
-            rows: bingo.board_rows,
-            columns: bingo.board_columns,
-            tiles: placed
-                .into_iter()
-                .map(|tile| BoardTile {
-                    items: items_by_tile.remove(&tile.id).unwrap_or_default(),
-                    tile,
-                })
-                .collect(),
-        },
+        board,
         teams: teams
             .into_iter()
             .map(|(id, name)| TeamInfo { id, name })
@@ -99,7 +107,7 @@ pub async fn load(pool: &PgPool, bingo: &Bingo) -> Result<ScoringInput> {
                 added_by: row.added_by,
             })
             .collect(),
-        rulesets: rulesets::list(pool, bingo.id).await?,
+        rulesets,
         claims: claims::for_bingo(pool, bingo.id).await?,
     })
 }
