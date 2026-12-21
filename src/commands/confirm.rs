@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 use serenity::{
-    ButtonStyle, ComponentInteractionCollector, CreateActionRow, CreateButton,
+    ButtonStyle, ComponentInteractionCollector, CreateActionRow, CreateAttachment, CreateButton,
     CreateInteractionResponse, CreateInteractionResponseMessage,
 };
 
@@ -42,20 +42,31 @@ pub(crate) async fn confirm(
     ctx: Context<'_>,
     confirmation: Confirmation<'_>,
 ) -> Result<bool, Error> {
+    confirm_with_picture(ctx, confirmation, None).await
+}
+
+/// Asks like [`confirm`], with a picture attached to the prompt, such as a preview of the
+/// result. Answering the prompt removes the picture; after a timeout it stays under the closing
+/// text.
+pub(crate) async fn confirm_with_picture(
+    ctx: Context<'_>,
+    confirmation: Confirmation<'_>,
+    picture: Option<CreateAttachment>,
+) -> Result<bool, Error> {
     let buttons = vec![CreateActionRow::Buttons(vec![
         CreateButton::new(CONFIRM_ID)
             .label(confirmation.confirm_label)
             .style(ButtonStyle::Danger),
         CreateButton::new(CANCEL_ID).label("Cancel"),
     ])];
-    let handle = ctx
-        .send(
-            poise::CreateReply::default()
-                .content(confirmation.prompt)
-                .components(buttons)
-                .ephemeral(true),
-        )
-        .await?;
+    let mut prompt = poise::CreateReply::default()
+        .content(confirmation.prompt)
+        .components(buttons)
+        .ephemeral(true);
+    if let Some(picture) = picture {
+        prompt = prompt.attachment(picture);
+    }
+    let handle = ctx.send(prompt).await?;
     let message_id = handle.message().await?.id;
 
     let press = ComponentInteractionCollector::new(ctx)

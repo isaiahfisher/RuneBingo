@@ -679,7 +679,7 @@ Changes the number of rows and columns of a board. **Bingo admin** only, and the
 The rules:
 
 - Only allowed before the bingo starts and while nobody has signed up; see [When a board can change](#when-a-board-can-change).
-- A smaller board is refused while tiles sit in the rows or columns it would lose. The reply lists their cells, so you can move or replace them first.
+- A smaller board that would lose tiles asks first. The private prompt lists each tile that falls outside the new size by cell and name (up to 12, then a count), with a picture of the board after the resize. **Resize and delete** deletes those tiles, with their labels, details and pictures, and resizes the board; **Cancel**, or two minutes without an answer, changes nothing. If the board changes or someone signs up while the prompt is open, nothing is resized or deleted.
 - A bigger board adds empty cells. Existing tiles keep their cells.
 
 ### `/tile set`

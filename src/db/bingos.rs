@@ -277,24 +277,53 @@ pub async fn set_team_size(pool: &PgPool, bingo_id: i64, team_size: Option<i32>)
     Ok(())
 }
 
-/// Changes a bingo's board size.
+/// Changes a bingo's board size, deleting the tiles that fall outside it, in one transaction.
 ///
-/// The caller checks that no tile sits outside the new size and that the board may still change.
+/// `expected_removed` holds the ids of the tiles the admin agreed to lose. When the tiles outside
+/// the new size are not exactly those, because someone changed the board in the meantime,
+/// nothing changes and `false` is returned. A deleted tile takes its claims with it. The caller
+/// checks that the board may still change.
 ///
 /// # Errors
-/// Returns an error if the bingo does not exist, a size is below 1, or the query fails.
-pub async fn resize(pool: &PgPool, bingo_id: i64, rows: i32, columns: i32) -> Result<()> {
+/// Returns an error if the bingo does not exist, a size is below 1, or a query fails.
+pub async fn resize(
+    pool: &PgPool,
+    bingo_id: i64,
+    rows: i32,
+    columns: i32,
+    expected_removed: &[i64],
+) -> Result<bool> {
+    let context = || format!("failed to resize the board of bingo {bingo_id}");
+    let mut transaction = pool.begin().await.with_context(context)?;
+    let mut removed: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM pvm_bingo.tiles WHERE bingo_id = $1 AND (row >= $2 OR col >= $3)
+         RETURNING id",
+    )
+    .bind(bingo_id)
+    .bind(rows)
+    .bind(columns)
+    .fetch_all(&mut *transaction)
+    .await
+    .with_context(context)?;
+    let mut expected = expected_removed.to_vec();
+    removed.sort_unstable();
+    expected.sort_unstable();
+    if removed != expected {
+        transaction.rollback().await.with_context(context)?;
+        return Ok(false);
+    }
     let done = sqlx::query(
         "UPDATE pvm_bingo.bingos SET board_rows = $2, board_columns = $3 WHERE id = $1",
     )
     .bind(bingo_id)
     .bind(rows)
     .bind(columns)
-    .execute(pool)
+    .execute(&mut *transaction)
     .await
-    .with_context(|| format!("failed to resize the board of bingo {bingo_id}"))?;
+    .with_context(context)?;
     anyhow::ensure!(done.rows_affected() == 1, "bingo {bingo_id} does not exist");
-    Ok(())
+    transaction.commit().await.with_context(context)?;
+    Ok(true)
 }
 
 /// Sets a new end time for a bingo that has not been archived, if it is later than the current
@@ -511,6 +540,57 @@ mod tests {
         bingo.ends_at = bingo.starts_at;
 
         assert!(create(&pool, &bingo).await.is_err());
+    }
+
+    async fn tile_at(pool: &PgPool, bingo_id: i64, item_id: i64, row: i32, column: i32) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO pvm_bingo.tiles (bingo_id, row, col, item_id, count_mode, required_count)
+             VALUES ($1, $2, $3, $4, 'total', 1) RETURNING id",
+        )
+        .bind(bingo_id)
+        .bind(row)
+        .bind(column)
+        .bind(item_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn resizing_deletes_the_agreed_tiles_outside_or_changes_nothing(pool: PgPool) {
+        let CreateOutcome::Created(bingo) = create(&pool, &new_bingo(10, "Shrink")).await.unwrap()
+        else {
+            panic!("expected the bingo to be created");
+        };
+        let item: i64 = sqlx::query_scalar(
+            "INSERT INTO pvm_bingo.items (name) VALUES ('Example item') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let kept = tile_at(&pool, bingo.id, item, 0, 0).await;
+        let low = tile_at(&pool, bingo.id, item, 2, 1).await;
+        let wide = tile_at(&pool, bingo.id, item, 0, 4).await;
+        let tile_ids = || async {
+            let ids: Vec<i64> = sqlx::query_scalar(
+                "SELECT id FROM pvm_bingo.tiles WHERE bingo_id = $1 ORDER BY id",
+            )
+            .bind(bingo.id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            ids
+        };
+
+        assert!(!resize(&pool, bingo.id, 2, 4, &[low]).await.unwrap());
+        assert_eq!(tile_ids().await, [kept, low, wide]);
+        let unchanged = find_by_name(&pool, 10, "Shrink").await.unwrap().unwrap();
+        assert_eq!((unchanged.board_rows, unchanged.board_columns), (3, 5));
+
+        assert!(resize(&pool, bingo.id, 2, 4, &[wide, low]).await.unwrap());
+        assert_eq!(tile_ids().await, [kept]);
+        let resized = find_by_name(&pool, 10, "Shrink").await.unwrap().unwrap();
+        assert_eq!((resized.board_rows, resized.board_columns), (2, 4));
     }
 
     fn now() -> DateTime<Utc> {

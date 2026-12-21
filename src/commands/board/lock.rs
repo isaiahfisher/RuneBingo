@@ -1,13 +1,19 @@
 use chrono::{DateTime, Utc};
 
+use crate::commands::board::picture::board_picture;
 use crate::commands::common::{
-    autocomplete_bingo_name, find_bingo_or_reply, plural, reply_private,
+    autocomplete_bingo_name, capped_list, find_bingo_or_reply, plural, reply_private,
 };
+use crate::commands::confirm::{Confirmation, confirm_with_picture};
 use crate::commands::tile::messages::cell_label;
 use crate::db::bingos::{self, Bingo};
+use crate::db::catalog;
 use crate::db::participants;
 use crate::db::tiles::{self, Tile};
 use crate::state::{Context, Error};
+
+/// The most tiles the resize prompt lists before only counting the rest.
+const MAX_LISTED_TILES: usize = 12;
 
 /// Why a board's contents can no longer change, or `None` while they can.
 ///
@@ -41,20 +47,50 @@ pub async fn refuse_if_locked(ctx: Context<'_>, bingo: &Bingo) -> Result<bool, E
     }
 }
 
-/// The cells of the tiles that would fall outside a board of the new size, in board order.
-pub fn cells_outside(placed: &[Tile], rows: i32, columns: i32) -> Vec<String> {
+/// Splits a board's tiles into those that fit a board of the new size and those that fall
+/// outside it, both in board order.
+pub fn split_by_size(placed: Vec<Tile>, rows: i32, columns: i32) -> (Vec<Tile>, Vec<Tile>) {
     placed
+        .into_iter()
+        .partition(|tile| tile.row < rows && tile.column < columns)
+}
+
+/// The question asked before a resize that deletes tiles: the sizes, then each tile that will be
+/// deleted by cell and name, cut to [MAX_LISTED_TILES] with a count of the rest.
+pub fn resize_prompt(
+    bingo: &Bingo,
+    rows: i32,
+    columns: i32,
+    lost: &[Tile],
+    pictured: bool,
+) -> String {
+    let lines: Vec<String> = lost
         .iter()
-        .filter(|tile| tile.row >= rows || tile.column >= columns)
-        .map(|tile| cell_label(tile.row, tile.column))
-        .collect()
+        .map(|tile| format!("• {}: {}", cell_label(tile.row, tile.column), tile.name()))
+        .collect();
+    let preview = if pictured {
+        "The picture shows the board after the resize."
+    } else {
+        "The new board could not be drawn, so there is no preview picture."
+    };
+    format!(
+        "Resize **{}** from {}x{} to {rows}x{columns}? {} {} outside the new size and will be deleted, with their labels and pictures:\n{}\n\n{preview}",
+        bingo.name,
+        bingo.board_rows,
+        bingo.board_columns,
+        plural(lost.len() as i64, "tile"),
+        if lost.len() == 1 { "falls" } else { "fall" },
+        capped_list(&lines, MAX_LISTED_TILES),
+    )
 }
 
 /// Changes the number of rows and columns of a bingo's board.
 ///
 /// Only allowed before the bingo starts and while nobody has signed up, like every change to the
-/// board's contents. A smaller board is refused while tiles sit in the rows or columns it would
-/// lose: move or clear them first. Growing a board adds empty cells. The reply is private.
+/// board's contents. Growing a board adds empty cells. A smaller board that would lose tiles asks
+/// first, listing them beside a picture of the board after the resize; the tiles are deleted only
+/// if the admin agrees, the board is still unlocked, and nobody changed it meanwhile. The reply
+/// is private.
 #[poise::command(
     slash_command,
     guild_only,
@@ -88,22 +124,49 @@ pub async fn resize(
         .await;
     }
     let pool = &ctx.data().db;
-    let outside = cells_outside(&tiles::all(pool, bingo.id).await?, rows, columns);
-    if !outside.is_empty() {
+    let (kept, lost) = split_by_size(tiles::all(pool, bingo.id).await?, rows, columns);
+    let lost_ids: Vec<i64> = lost.iter().map(|tile| tile.id).collect();
+    if !lost.is_empty() {
+        ctx.defer_ephemeral().await?;
+        let resized = Bingo {
+            board_rows: rows,
+            board_columns: columns,
+            ..bingo.clone()
+        };
+        let catalog = catalog::load(pool).await?;
+        let picture = board_picture(ctx, &resized, &kept, &catalog).await;
+        let confirmation = Confirmation {
+            prompt: resize_prompt(&bingo, rows, columns, &lost, picture.is_some()),
+            confirm_label: "Resize and delete",
+            working: "Resizing...",
+            unchanged: "The board was not changed.",
+        };
+        if !confirm_with_picture(ctx, confirmation, picture).await? {
+            return Ok(());
+        }
+        if refuse_if_locked(ctx, &bingo).await? {
+            return Ok(());
+        }
+    }
+    if !bingos::resize(pool, bingo.id, rows, columns, &lost_ids).await? {
         return reply_private(
             ctx,
             format!(
-                "A {rows}x{columns} board would lose the tiles in {}. Move or replace them first.",
-                outside.join(", ")
+                "The board of **{}** changed while you were deciding, so nothing was resized or deleted. Run the command again to see the new preview.",
+                bingo.name
             ),
         )
         .await;
     }
-    bingos::resize(pool, bingo.id, rows, columns).await?;
+    let deleted = if lost.is_empty() {
+        String::new()
+    } else {
+        format!(" {} deleted.", plural(lost.len() as i64, "tile"))
+    };
     reply_private(
         ctx,
         format!(
-            "**{}** now has a {rows}x{columns} board, instead of {}x{}.",
+            "**{}** now has a {rows}x{columns} board, instead of {}x{}.{deleted}",
             bingo.name, bingo.board_rows, bingo.board_columns
         ),
     )
@@ -161,12 +224,53 @@ mod tests {
         assert!(text.contains("`/theme use`"));
     }
 
-    #[test]
-    fn only_tiles_beyond_the_new_size_are_in_the_way() {
-        let placed = [tile(0, 0), tile(2, 1), tile(1, 3)];
+    fn cells(tiles: &[Tile]) -> Vec<String> {
+        tiles
+            .iter()
+            .map(|tile| cell_label(tile.row, tile.column))
+            .collect()
+    }
 
-        assert_eq!(cells_outside(&placed, 3, 4), Vec::<String>::new());
-        assert_eq!(cells_outside(&placed, 2, 4), ["R3 C2"]);
-        assert_eq!(cells_outside(&placed, 2, 3), ["R3 C2", "R2 C4"]);
+    #[test]
+    fn only_tiles_beyond_the_new_size_are_lost() {
+        let placed = vec![tile(0, 0), tile(2, 1), tile(1, 3)];
+
+        let (kept, lost) = split_by_size(placed.clone(), 3, 4);
+        assert_eq!(
+            (cells(&kept).len(), cells(&lost)),
+            (3, Vec::<String>::new())
+        );
+        let (_, lost) = split_by_size(placed.clone(), 2, 4);
+        assert_eq!(cells(&lost), ["R3 C2"]);
+        let (kept, lost) = split_by_size(placed, 2, 3);
+        assert_eq!(
+            (cells(&kept), cells(&lost)),
+            (
+                vec!["R1 C1".to_string()],
+                vec!["R3 C2".to_string(), "R2 C4".to_string()]
+            )
+        );
+    }
+
+    #[test]
+    fn the_resize_prompt_lists_each_lost_tile_and_the_preview() {
+        let mut labelled = tile(4, 0);
+        labelled.label = Some("Barrows Grind".to_string());
+        let lost = [labelled, tile(4, 1)];
+
+        let text = resize_prompt(&bingo(), 4, 5, &lost, true);
+
+        assert!(text.starts_with("Resize **"), "{text}");
+        assert!(text.contains("to 4x5? 2 tiles fall outside"), "{text}");
+        assert!(
+            text.contains("• R5 C1: Barrows Grind\n• R5 C2: x"),
+            "{text}"
+        );
+        assert!(text.ends_with("The picture shows the board after the resize."));
+        let one = resize_prompt(&bingo(), 4, 5, &lost[..1], false);
+        assert!(one.contains("1 tile falls outside"), "{one}");
+        assert!(one.ends_with("so there is no preview picture."));
+        let many: Vec<Tile> = (0..20).map(|column| tile(9, column)).collect();
+        assert!(resize_prompt(&bingo(), 4, 5, &many, true).contains("…and 8 more"));
     }
 }
