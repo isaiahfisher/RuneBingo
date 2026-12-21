@@ -141,9 +141,22 @@ fn screen(editor: &Editor, picker: &Picker, shown: &Shown) -> (CreateEmbed, Vec<
         editor.cells(),
         requirement_text(editor),
     ));
-    if let Some(label) = &editor.pending.label {
-        description.push_str(&format!("Labelled **{label}**"));
-    }
+    let wording: Vec<String> = [
+        editor
+            .pending
+            .label
+            .as_ref()
+            .map(|label| format!("Labelled **{label}**")),
+        editor
+            .pending
+            .detail
+            .as_ref()
+            .map(|detail| format!("Detail line **{detail}**")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    description.push_str(&wording.join("\n"));
     if let Some(empty) = picker.empty_message() {
         description.push_str(&format!("\n{empty}"));
     }
@@ -174,7 +187,7 @@ fn screen(editor: &Editor, picker: &Picker, shown: &Shown) -> (CreateEmbed, Vec<
     let mut settings = vec![
         CreateButton::new(SEARCH).label("Search"),
         CreateButton::new(FORM)
-            .label("Amount and label")
+            .label("Amount, label and detail")
             .style(serenity::ButtonStyle::Primary),
     ];
     if editor.pending.target.as_ref().is_some_and(Target::is_set) {
@@ -236,7 +249,7 @@ fn form_for(custom_id: &str, editor: &Editor, picker: &Picker) -> Option<CreateM
             )]),
         ),
         FORM => Some(
-            CreateModal::new(AMOUNT_FORM, "Amount and label").components(vec![
+            CreateModal::new(AMOUNT_FORM, "Amount, label and detail").components(vec![
                 text_input(
                     "Drops needed",
                     "count",
@@ -247,6 +260,12 @@ fn form_for(custom_id: &str, editor: &Editor, picker: &Picker) -> Option<CreateM
                     "Label (optional)",
                     "label",
                     pending.label.as_deref().unwrap_or(""),
+                    false,
+                ),
+                text_input(
+                    "Detail line under the name (optional)",
+                    "detail",
+                    pending.detail.as_deref().unwrap_or(""),
                     false,
                 ),
             ]),
@@ -280,8 +299,8 @@ fn apply_form(form: &ModalInteraction, editor: &mut Editor, picker: &mut Picker)
     let value = |index: usize| values.get(index).map(String::as_str).unwrap_or("");
     match form.data.custom_id.as_str() {
         SEARCH_FORM => picker.search(value(0)),
-        AMOUNT_FORM => match parse_tile_form(value(0), value(1)) {
-            Ok((count, label)) => editor.apply_form(count, label),
+        AMOUNT_FORM => match parse_tile_form(value(0), value(1), value(2)) {
+            Ok(values) => editor.apply_form(values),
             Err(message) => editor.notice = Some(message),
         },
         JUMP_FORM => {
@@ -511,7 +530,11 @@ mod tests {
             id: 1,
             name: "Bandos hilt".to_string(),
         });
-        editor.apply_form(2, None);
+        editor.apply_form(crate::commands::tile::input::TileForm {
+            required_count: 2,
+            label: None,
+            detail: None,
+        });
         assert_eq!(requirement_text(&editor), "2× **Bandos hilt**");
 
         editor.pick(Target::Set {

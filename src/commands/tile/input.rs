@@ -174,19 +174,29 @@ pub fn cell_of(
     }
 }
 
-/// Reads the form of the board editor: drops needed and an optional label.
+/// What the board editor's form sets on a tile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TileForm {
+    pub required_count: i32,
+    pub label: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// Reads the form of the board editor: drops needed, an optional label and an optional detail
+/// line.
 ///
-/// The count must be a whole number of at least 1. A blank label means no label. Errors name the
-/// field that is wrong.
-pub fn parse_tile_form(count: &str, label: &str) -> Result<(i32, Option<String>), String> {
+/// The count must be a whole number of at least 1. A blank label or detail means none, so
+/// emptying a field removes it from the tile. Errors name the field that is wrong.
+pub fn parse_tile_form(count: &str, label: &str, detail: &str) -> Result<TileForm, String> {
     let value = count
         .trim()
         .parse::<i64>()
         .map_err(|_| "The required count must be a whole number.".to_string())?;
-    Ok((
-        bounded(value, 1, "The required count")?,
-        clean_label(label)?,
-    ))
+    Ok(TileForm {
+        required_count: bounded(value, 1, "The required count")?,
+        label: clean_label(label)?,
+        detail: clean_detail(detail)?,
+    })
 }
 
 /// Reads a cell typed or chosen in `/tile set`, such as `R2 C3`, `r2c3`, `2,3` or `2 3`.
@@ -354,7 +364,6 @@ fn count_mode_for(
     }
 }
 
-/// Trims a tile label and collapses runs of spaces. A blank label means no label.
 /// Cleans a tile's detail line like a label: spaces collapsed, blank meaning none, at most 100
 /// characters.
 pub fn clean_detail(input: &str) -> Result<Option<String>, String> {
@@ -362,6 +371,7 @@ pub fn clean_detail(input: &str) -> Result<Option<String>, String> {
         .map_err(|_| format!("The detail can be at most {MAX_LABEL_CHARS} characters."))
 }
 
+/// Trims a tile label and collapses runs of spaces. A blank label means no label.
 fn clean_label(input: &str) -> Result<Option<String>, String> {
     let label = input.split_whitespace().collect::<Vec<_>>().join(" ");
     if label.is_empty() {
@@ -664,22 +674,42 @@ mod tests {
     #[test]
     fn the_editor_form_is_read_and_bounded() {
         assert_eq!(
-            parse_tile_form(" 2 ", "  Hilt  hunt "),
-            Ok((2, Some("Hilt hunt".to_string())))
+            parse_tile_form(" 2 ", "  Hilt  hunt ", " General  Graardor "),
+            Ok(TileForm {
+                required_count: 2,
+                label: Some("Hilt hunt".to_string()),
+                detail: Some("General Graardor".to_string()),
+            })
         );
-        assert_eq!(parse_tile_form("1", ""), Ok((1, None)));
+        assert_eq!(
+            parse_tile_form("1", "", "  "),
+            Ok(TileForm {
+                required_count: 1,
+                label: None,
+                detail: None,
+            })
+        );
         assert!(
-            parse_tile_form("0", "")
+            parse_tile_form("0", "", "")
                 .unwrap_err()
                 .contains("required count")
         );
         assert!(
-            parse_tile_form("two", "")
+            parse_tile_form("two", "", "")
                 .unwrap_err()
                 .contains("whole number")
         );
-        assert!(parse_tile_form("100001", "").is_err());
-        assert!(parse_tile_form("1", &"x".repeat(101)).is_err());
+        assert!(parse_tile_form("100001", "", "").is_err());
+        assert!(
+            parse_tile_form("1", &"x".repeat(101), "")
+                .unwrap_err()
+                .contains("label")
+        );
+        assert!(
+            parse_tile_form("1", "", &"x".repeat(101))
+                .unwrap_err()
+                .contains("detail")
+        );
     }
 
     #[test]

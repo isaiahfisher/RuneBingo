@@ -560,7 +560,7 @@ The message shows the board as the same picture `/board show` posts, then the ce
    - Picking an item set opens a third menu with **Any drop from** the set, which makes the tile count the whole set, followed by each of its items.
    - **Search** opens a form, and the results (items and sets whose names contain your text) appear as their own group in the first menu. Search with a blank box to stop searching.
    - A list longer than Discord's 25-option limit is split into pages, with **Previous page** and **Next page** entries inside the menu.
-2. **Amount and label** opens a form with how many drops are needed and an optional label. A new cell starts with the amount of the last tile you saved, so a board of similar tiles goes quickly.
+2. **Amount, label and detail** opens a form with how many drops are needed, an optional label, and an optional detail line shown under the name. A filled cell's form starts with its current label and detail; empty a field and save to remove it. A new cell starts with the amount of the last tile you saved, so a board of similar tiles goes quickly.
 3. For an item set, **Counting** switches between total drops and different items. A different-items count cannot ask for more than the set holds.
 4. **Save and next** stores the tile at once and moves to the next cell. On the last cell the button is **Save**.
 

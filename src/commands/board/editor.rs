@@ -1,4 +1,4 @@
-use crate::commands::tile::input::{cell_of, new_tile_for};
+use crate::commands::tile::input::{TileForm, cell_of, new_tile_for};
 use crate::db::bingos::Bingo;
 use crate::db::count_mode::CountMode;
 use crate::db::tiles::{NewTile, Target, Tile};
@@ -12,6 +12,7 @@ pub struct Pending {
     pub mode: CountMode,
     pub required_count: i32,
     pub label: Option<String>,
+    pub detail: Option<String>,
 }
 
 /// Everything the board editor remembers between button presses.
@@ -110,15 +111,7 @@ impl Editor {
     pub fn is_dirty(&self) -> bool {
         match self.existing() {
             None => self.pending.target.is_some(),
-            Some(tile) => {
-                let stored = Pending {
-                    target: Some(tile.target.clone()),
-                    mode: tile.count_mode,
-                    required_count: tile.required_count,
-                    label: tile.label.clone(),
-                };
-                self.pending != stored
-            }
+            Some(tile) => self.pending != stored(tile),
         }
     }
 
@@ -171,14 +164,17 @@ impl Editor {
         }
     }
 
-    /// Sets the amount and label typed into the form.
-    pub fn apply_form(&mut self, required_count: i32, label: Option<String>) {
-        self.pending.required_count = required_count;
-        self.pending.label = label;
+    /// Sets the amount, label and detail line typed into the form. A blank label or detail
+    /// removes it from the tile when it is saved.
+    pub fn apply_form(&mut self, form: TileForm) {
+        self.pending.required_count = form.required_count;
+        self.pending.label = form.label;
+        self.pending.detail = form.detail;
     }
 
-    /// Builds the tile to store for the cell under the cursor. A detail line already on the tile
-    /// is kept, since the editor does not change it.
+    /// Builds the tile to store for the cell under the cursor, with the label and detail line
+    /// being worked on. Tile art is left to the database, which keeps it while the drop stays the
+    /// same.
     ///
     /// # Errors
     /// Returns a message if no drop is picked or the count rules are broken.
@@ -196,11 +192,7 @@ impl Editor {
             self.pending.required_count,
             self.pending.label.clone(),
         )?;
-        tile.detail = self
-            .slots
-            .get(self.cursor)
-            .and_then(Option::as_ref)
-            .and_then(|placed| placed.detail.clone());
+        tile.detail = self.pending.detail.clone();
         Ok(tile)
     }
 
@@ -246,14 +238,20 @@ impl Editor {
 
     fn reset_pending(&mut self) {
         self.pending = match self.existing() {
-            Some(tile) => Pending {
-                target: Some(tile.target.clone()),
-                mode: tile.count_mode,
-                required_count: tile.required_count,
-                label: tile.label.clone(),
-            },
+            Some(tile) => stored(tile),
             None => blank(self.carry),
         };
+    }
+}
+
+/// The values of a stored tile, as the editor starts from them.
+fn stored(tile: &Tile) -> Pending {
+    Pending {
+        target: Some(tile.target.clone()),
+        mode: tile.count_mode,
+        required_count: tile.required_count,
+        label: tile.label.clone(),
+        detail: tile.detail.clone(),
     }
 }
 
@@ -263,6 +261,7 @@ fn blank(required_count: i32) -> Pending {
         mode: CountMode::Total,
         required_count,
         label: None,
+        detail: None,
     }
 }
 
@@ -359,7 +358,11 @@ mod tests {
         assert!(editor.is_dirty());
 
         let mut stored = editor_with_tile();
-        stored.apply_form(9, None);
+        stored.apply_form(TileForm {
+            required_count: 9,
+            label: None,
+            detail: None,
+        });
         assert!(stored.is_dirty());
     }
 
@@ -407,10 +410,18 @@ mod tests {
 
         editor.pick(set(2, "Hilts", 4));
         editor.toggle_mode();
-        editor.apply_form(5, None);
+        editor.apply_form(TileForm {
+            required_count: 5,
+            label: None,
+            detail: None,
+        });
         assert!(editor.build().unwrap_err().contains("only 4 different"));
 
-        editor.apply_form(4, Some("Hunt".to_string()));
+        editor.apply_form(TileForm {
+            required_count: 4,
+            label: Some("Hunt".to_string()),
+            detail: None,
+        });
         let built = editor.build().unwrap();
         assert_eq!(built.count_mode, CountMode::Distinct);
         assert_eq!((built.row, built.column), (0, 0));
@@ -437,7 +448,11 @@ mod tests {
     fn saving_records_the_tile_and_carries_its_numbers_to_the_next_cell() {
         let mut editor = editor(vec![], false);
         editor.pick(item(1, "a"));
-        editor.apply_form(7, None);
+        editor.apply_form(TileForm {
+            required_count: 7,
+            label: None,
+            detail: None,
+        });
 
         editor.saved(tile(0, 0, item(1, "a")));
         editor.next();
@@ -471,6 +486,32 @@ mod tests {
         assert_eq!(preview[1].as_deref(), Some("Hunt"));
         assert_eq!(preview[2].as_deref(), Some(">Core"));
         assert_eq!(preview[3], None);
+    }
+
+    #[test]
+    fn a_stored_label_and_detail_load_into_the_form_and_blanking_them_removes_them() {
+        let mut placed = tile(0, 0, item(1, "Bandos hilt"));
+        placed.label = Some("Hilt".to_string());
+        placed.detail = Some("General Graardor".to_string());
+        let mut editor = editor(vec![placed], false);
+
+        assert_eq!(editor.pending.label.as_deref(), Some("Hilt"));
+        assert_eq!(editor.pending.detail.as_deref(), Some("General Graardor"));
+        let kept = editor.build().unwrap();
+        assert_eq!(kept.detail.as_deref(), Some("General Graardor"));
+
+        editor.pick(item(2, "Armadyl hilt"));
+        editor.apply_form(TileForm {
+            required_count: 3,
+            label: None,
+            detail: None,
+        });
+
+        assert!(editor.is_dirty());
+        let cleared = editor.build().unwrap();
+        assert_eq!(cleared.label, None);
+        assert_eq!(cleared.detail, None);
+        assert_eq!(cleared.item_id, Some(2));
     }
 
     #[test]
