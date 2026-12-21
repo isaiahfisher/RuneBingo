@@ -49,6 +49,7 @@ pub(crate) fn drop_of(
         item_id: item,
         item_name: format!("item {item}"),
         occurred_at: at(when),
+        added_by: None,
     }
 }
 

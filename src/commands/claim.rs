@@ -332,6 +332,7 @@ mod tests {
             item_id,
             item_name: "Armadyl hilt".to_string(),
             occurred_at: "2026-12-18T13:30:00Z".parse().unwrap(),
+            added_by: None,
         };
         ScoringInput {
             board: Board {

@@ -11,14 +11,15 @@ pub enum AddOutcome {
     Updated,
 }
 
-/// The rulesets switched on for a bingo, in a fixed order.
+/// The scoring rulesets switched on for a bingo, in a fixed order. The payout style, stored in
+/// the same table, is read by `db::payouts` instead.
 ///
 /// # Errors
 /// Returns an error if the query fails or a stored ruleset cannot be read.
 pub async fn list(pool: &PgPool, bingo_id: i64) -> Result<Vec<Ruleset>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT kind, settings::TEXT FROM pvm_bingo.bingo_rulesets
-         WHERE bingo_id = $1 ORDER BY kind",
+         WHERE bingo_id = $1 AND kind NOT LIKE 'payout\\_%' ORDER BY kind",
     )
     .bind(bingo_id)
     .fetch_all(pool)

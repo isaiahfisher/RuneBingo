@@ -5,6 +5,7 @@ pub(crate) mod messages;
 use poise::serenity_prelude as serenity;
 use serenity::{AutocompleteChoice, CreateAutocompleteResponse, ResolvedValue};
 
+use crate::commands::board::lock::refuse_if_locked;
 use crate::commands::common::{
     AUTOCOMPLETE_LIMIT, autocomplete_bingo_name, autocomplete_item_name, autocomplete_set_name,
     find_bingo_or_reply, guild_id_of, reply_private, truncate_label,
@@ -203,7 +204,8 @@ async fn resolve_drop(pool: &sqlx::PgPool, name: DropName<'_>) -> anyhow::Result
 /// drops search every item and item set. Whatever the cell held before is replaced: options left
 /// out take their defaults (1 drop, counting total drops, no label or detail). Art chosen with
 /// `/tile art` stays if the cell keeps the same drop. Use `/tile edit` to change some values and
-/// keep the rest. The reply is private.
+/// keep the rest. Only allowed before the bingo starts and while nobody has signed up. The reply
+/// is private.
 #[poise::command(
     slash_command,
     guild_only,
@@ -234,6 +236,9 @@ pub async fn set(
     let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
         return Ok(());
     };
+    if refuse_if_locked(ctx, &bingo).await? {
+        return Ok(());
+    }
     let cell = match board_cell(&cell, bingo.board_rows, bingo.board_columns) {
         Ok(cell) => cell,
         Err(message) => return reply_private(ctx, message).await,
@@ -310,7 +315,8 @@ async fn resolve_target(
 ///
 /// Only the options you give change. Everything else stays as it was. In an empty cell, give an
 /// `item` or an `item_set`, and the count defaults to 1. Row and column count from 1.
-/// Give a blank `label` or `detail` to remove it. The reply is private.
+/// Give a blank `label` or `detail` to remove it. Once the bingo starts or anyone signs up, only
+/// the label and detail can change. The reply is private.
 #[poise::command(
     slash_command,
     guild_only,
@@ -345,6 +351,8 @@ pub async fn edit(
     let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
         return Ok(());
     };
+    let changes_contents =
+        item.is_some() || item_set.is_some() || required_count.is_some() || mode.is_some();
     let request = TileEdit {
         row,
         column,
@@ -362,6 +370,9 @@ pub async fn edit(
 
     let pool = &ctx.data().db;
     let existing = tiles::find(pool, bingo.id, draft.row, draft.column).await?;
+    if (existing.is_none() || changes_contents) && refuse_if_locked(ctx, &bingo).await? {
+        return Ok(());
+    }
     let target = match draft.target_source(existing.as_ref()) {
         Ok(TargetSource::Keep(target)) => target,
         Ok(TargetSource::LookUp(choice)) => match resolve_target(ctx, choice).await? {

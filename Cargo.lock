@@ -2127,6 +2127,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "dotenvy",
+ "getrandom 0.4.4",
  "image",
  "poise",
  "reqwest 0.13.5",

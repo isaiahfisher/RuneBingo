@@ -7,6 +7,7 @@ mod common;
 mod confirm;
 mod create_wizard;
 mod donation;
+mod drop_admin;
 pub mod errors;
 pub mod events;
 mod help;
@@ -16,6 +17,7 @@ mod itemset_subset;
 mod money;
 mod pagination;
 mod payment;
+mod payout;
 mod ping;
 mod relink;
 mod remove;
@@ -55,7 +57,7 @@ fn released() -> Vec<poise::Command<Data, Error>> {
 /// New subcommands of a released group are tried out under `/beta` and released by moving them
 /// into their group's `subcommands` list.
 fn in_testing() -> Vec<poise::Command<Data, Error>> {
-    vec![beta::beta()]
+    vec![beta::beta(), payout::payout()]
 }
 
 /// Every slash command the bot handles: the released ones, then those in testing, each marked

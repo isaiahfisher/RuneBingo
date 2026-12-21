@@ -383,6 +383,7 @@ mod tests {
                 item_id: 100,
                 item_name: "Item 100".to_string(),
                 occurred_at: "2026-12-18T10:00:00Z".parse().unwrap(),
+                added_by: None,
             }],
             rulesets: Vec::new(),
             claims: Default::default(),

@@ -34,16 +34,112 @@ struct TargetRow {
     rejoined_at: Option<DateTime<Utc>>,
 }
 
-/// Counts the drops recorded for a participant.
+/// A participant's drop that still counts, as listed for an admin to pick from.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct StoredDrop {
+    pub id: i64,
+    pub item_name: String,
+    pub occurred_at: DateTime<Utc>,
+    pub added_by: Option<i64>,
+}
+
+/// Counts the drops recorded for a participant that an admin has not removed.
 ///
 /// # Errors
 /// Returns an error if the query fails.
 pub async fn count_for_participant(pool: &PgPool, participant_id: i64) -> Result<i64> {
-    sqlx::query_scalar("SELECT COUNT(*) FROM pvm_bingo.player_drops WHERE participant_id = $1")
-        .bind(participant_id)
-        .fetch_one(pool)
-        .await
-        .with_context(|| format!("failed to count the drops of participant {participant_id}"))
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pvm_bingo.player_drops
+         WHERE participant_id = $1 AND removed_at IS NULL",
+    )
+    .bind(participant_id)
+    .fetch_one(pool)
+    .await
+    .with_context(|| format!("failed to count the drops of participant {participant_id}"))
+}
+
+/// Stores drops an admin added by hand, one per moment in `times`, all of one item for one
+/// participant. Returns how many were new: a moment already holding that item for that
+/// participant, removed or not, is skipped.
+///
+/// # Errors
+/// Returns an error if the participant or item does not exist or the query fails.
+pub async fn add_manual(
+    pool: &PgPool,
+    participant_id: i64,
+    item_id: i64,
+    times: &[DateTime<Utc>],
+    added_by: i64,
+) -> Result<u64> {
+    let done = sqlx::query(
+        "INSERT INTO pvm_bingo.player_drops (participant_id, item_id, occurred_at, added_by)
+         SELECT $1, $2, occurred_at, $4 FROM UNNEST($3::TIMESTAMPTZ[]) AS t (occurred_at)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(participant_id)
+    .bind(item_id)
+    .bind(times)
+    .bind(added_by)
+    .execute(pool)
+    .await
+    .with_context(|| format!("failed to add drops for participant {participant_id}"))?;
+    Ok(done.rows_affected())
+}
+
+/// A participant's most recent drops that still count, newest first, optionally only of one item.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn recent_for_participant(
+    pool: &PgPool,
+    participant_id: i64,
+    item_id: Option<i64>,
+    limit: i64,
+) -> Result<Vec<StoredDrop>> {
+    sqlx::query_as::<_, StoredDrop>(
+        "SELECT d.id, i.name AS item_name, d.occurred_at, d.added_by
+         FROM pvm_bingo.player_drops d
+         JOIN pvm_bingo.items i ON i.id = d.item_id
+         WHERE d.participant_id = $1 AND d.removed_at IS NULL
+           AND ($2::BIGINT IS NULL OR d.item_id = $2)
+         ORDER BY d.occurred_at DESC, d.id DESC
+         LIMIT $3",
+    )
+    .bind(participant_id)
+    .bind(item_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .with_context(|| format!("failed to list the drops of participant {participant_id}"))
+}
+
+/// Marks drops of one participant as removed by an admin, so they stop counting. Returns how
+/// many were removed now.
+///
+/// The rows are kept, which also stops the poller storing the same drop again while it is still
+/// in the player's Adventurer's Log. Ids of other participants' drops are ignored.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn remove(
+    pool: &PgPool,
+    participant_id: i64,
+    drop_ids: &[i64],
+    removed_by: i64,
+    removed_at: DateTime<Utc>,
+) -> Result<u64> {
+    let done = sqlx::query(
+        "UPDATE pvm_bingo.player_drops SET removed_at = $4, removed_by = $3
+         WHERE participant_id = $1 AND id = ANY($2) AND removed_at IS NULL",
+    )
+    .bind(participant_id)
+    .bind(drop_ids)
+    .bind(removed_by)
+    .bind(removed_at)
+    .execute(pool)
+    .await
+    .with_context(|| format!("failed to remove drops of participant {participant_id}"))?;
+    Ok(done.rows_affected())
 }
 
 /// The sign-ups to poll at `now`: linked, not removed, in a bingo that has started and ended no
@@ -119,4 +215,114 @@ pub async fn insert(pool: &PgPool, drops: &[NewDrop]) -> Result<u64> {
     .await
     .with_context(|| format!("failed to store {} drops", drops.len()))?;
     Ok(done.rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{at, insert_bingo, join_player};
+
+    async fn item(pool: &PgPool, name: &str) -> i64 {
+        sqlx::query_scalar("INSERT INTO pvm_bingo.items (name) VALUES ($1) RETURNING id")
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn manual_drops_are_stored_with_who_added_them_and_skip_repeats(pool: PgPool) {
+        let bingo_id = insert_bingo(&pool, "Winter").await;
+        let player = join_player(&pool, bingo_id, 1).await;
+        let scale = item(&pool, "Ancient scale").await;
+        let times = [at("2026-12-05T10:00:00Z"), at("2026-12-05T10:00:00.001Z")];
+
+        assert_eq!(
+            add_manual(&pool, player.id, scale, &times, 99)
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            add_manual(&pool, player.id, scale, &times, 99)
+                .await
+                .unwrap(),
+            0
+        );
+
+        let listed = recent_for_participant(&pool, player.id, None, 25)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|drop| drop.added_by == Some(99)));
+        assert_eq!(listed[0].occurred_at, times[1]);
+        assert_eq!(count_for_participant(&pool, player.id).await.unwrap(), 2);
+    }
+
+    #[sqlx::test]
+    async fn removed_drops_stop_counting_and_are_not_stored_again(pool: PgPool) {
+        let bingo_id = insert_bingo(&pool, "Winter").await;
+        let player = join_player(&pool, bingo_id, 1).await;
+        let other = join_player(&pool, bingo_id, 2).await;
+        let core = item(&pool, "Glacor core").await;
+        let drop = NewDrop {
+            participant_id: player.id,
+            item_id: core,
+            occurred_at: at("2026-12-05T10:00:00Z"),
+        };
+        insert(&pool, &[drop]).await.unwrap();
+        let id = recent_for_participant(&pool, player.id, Some(core), 25)
+            .await
+            .unwrap()[0]
+            .id;
+
+        assert_eq!(
+            remove(&pool, other.id, &[id], 99, at("2026-12-06T00:00:00Z"))
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            remove(&pool, player.id, &[id], 99, at("2026-12-06T00:00:00Z"))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            remove(&pool, player.id, &[id], 99, at("2026-12-06T00:00:00Z"))
+                .await
+                .unwrap(),
+            0
+        );
+
+        assert!(
+            recent_for_participant(&pool, player.id, None, 25)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(count_for_participant(&pool, player.id).await.unwrap(), 0);
+        assert_eq!(insert(&pool, &[drop]).await.unwrap(), 0);
+    }
+
+    #[sqlx::test]
+    async fn the_recent_list_can_be_limited_to_one_item(pool: PgPool) {
+        let bingo_id = insert_bingo(&pool, "Winter").await;
+        let player = join_player(&pool, bingo_id, 1).await;
+        let core = item(&pool, "Glacor core").await;
+        let scale = item(&pool, "Ancient scale").await;
+        add_manual(&pool, player.id, core, &[at("2026-12-05T10:00:00Z")], 99)
+            .await
+            .unwrap();
+        add_manual(&pool, player.id, scale, &[at("2026-12-05T11:00:00Z")], 99)
+            .await
+            .unwrap();
+
+        let cores = recent_for_participant(&pool, player.id, Some(core), 25)
+            .await
+            .unwrap();
+
+        assert_eq!(cores.len(), 1);
+        assert_eq!(cores[0].item_name, "Glacor core");
+    }
 }

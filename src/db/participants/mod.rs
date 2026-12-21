@@ -182,6 +182,21 @@ pub async fn count_for_bingo(pool: &PgPool, bingo_id: i64, paid: Option<bool>) -
     .with_context(|| format!("failed to count the participants of bingo {bingo_id}"))
 }
 
+/// Counts a bingo's participants who have not been removed.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn count_active(pool: &PgPool, bingo_id: i64) -> Result<i64> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pvm_bingo.bingo_participants
+         WHERE bingo_id = $1 AND removed_at IS NULL",
+    )
+    .bind(bingo_id)
+    .fetch_one(pool)
+    .await
+    .with_context(|| format!("failed to count the active participants of bingo {bingo_id}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

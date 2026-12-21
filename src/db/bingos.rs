@@ -277,6 +277,26 @@ pub async fn set_team_size(pool: &PgPool, bingo_id: i64, team_size: Option<i32>)
     Ok(())
 }
 
+/// Changes a bingo's board size.
+///
+/// The caller checks that no tile sits outside the new size and that the board may still change.
+///
+/// # Errors
+/// Returns an error if the bingo does not exist, a size is below 1, or the query fails.
+pub async fn resize(pool: &PgPool, bingo_id: i64, rows: i32, columns: i32) -> Result<()> {
+    let done = sqlx::query(
+        "UPDATE pvm_bingo.bingos SET board_rows = $2, board_columns = $3 WHERE id = $1",
+    )
+    .bind(bingo_id)
+    .bind(rows)
+    .bind(columns)
+    .execute(pool)
+    .await
+    .with_context(|| format!("failed to resize the board of bingo {bingo_id}"))?;
+    anyhow::ensure!(done.rows_affected() == 1, "bingo {bingo_id} does not exist");
+    Ok(())
+}
+
 /// Sets a new end time for a bingo that has not been archived, if it is later than the current
 /// one. Returns whether it changed.
 ///

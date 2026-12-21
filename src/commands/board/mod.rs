@@ -2,6 +2,7 @@ mod editor;
 mod grid;
 mod import;
 pub(crate) mod json;
+pub(crate) mod lock;
 mod picker;
 pub(crate) mod picture;
 pub(crate) mod status;
@@ -13,6 +14,7 @@ use serenity::{Attachment, CreateAttachment, CreateEmbed, CreateEmbedFooter};
 use crate::commands::board::editor::Editor;
 use crate::commands::board::grid::render_grid;
 use crate::commands::board::import::Source;
+use crate::commands::board::lock::refuse_if_locked;
 use crate::commands::board::picture::{board_picture, file_name};
 use crate::commands::board::status::status;
 use crate::commands::common::{
@@ -72,7 +74,8 @@ pub(crate) fn board_text(rows: usize, columns: usize, tiles: &[Tile]) -> String 
 /// many are needed and an optional label, then save and move on. Each tile is stored as you save
 /// it. Give `json` or `json_file` instead to build the whole board in one go: the bot checks it,
 /// shows a preview, and saves it all when you press Save. See `/help topic:Board JSON format`.
-/// Use `/board edit` when the board already has tiles, or `/tile set` to fill one cell.
+/// Use `/board edit` when the board already has tiles, or `/tile set` to fill one cell. Boards
+/// can only be built before the bingo starts and while nobody has signed up.
 #[poise::command(
     slash_command,
     guild_only,
@@ -99,6 +102,9 @@ pub async fn create(
     let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
         return Ok(());
     };
+    if refuse_if_locked(ctx, &bingo).await? {
+        return Ok(());
+    }
     let placed = tiles::all(&ctx.data().db, bingo.id).await?;
     if !placed.is_empty() {
         return reply_private(
@@ -121,7 +127,8 @@ pub async fn create(
 ///
 /// The editor starts on the first empty cell, so a half-built board carries on where it stopped.
 /// Use Jump to cell to go to any other cell, or `/tile set` and `/tile edit` to change one cell
-/// from a command.
+/// from a command. Like every change to the board's contents, it is only allowed before the bingo
+/// starts and while nobody has signed up.
 #[poise::command(
     slash_command,
     guild_only,
@@ -136,6 +143,9 @@ pub async fn edit(
     let Some(bingo) = find_bingo_or_reply(ctx, &bingo).await? else {
         return Ok(());
     };
+    if refuse_if_locked(ctx, &bingo).await? {
+        return Ok(());
+    }
     let placed = tiles::all(&ctx.data().db, bingo.id).await?;
     wizard::run(ctx, Editor::new(bingo, placed, true)).await
 }

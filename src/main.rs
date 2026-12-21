@@ -3,6 +3,7 @@ mod commands;
 mod config;
 mod db;
 mod icons;
+mod payout;
 mod poller;
 mod render;
 mod runescape;

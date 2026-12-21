@@ -59,9 +59,19 @@ fn overview(group: &str) -> &'static str {
              The bot claims a banked drop by itself when only one of its tiles can still use it, and claims everything left once the bingo is over, preferring tiles the drop would finish."
         }
         "beta" => {
-            "Commands being tried out on this server before every server gets them. Each will move to the group named in brackets.\n\n\
-             **Archiving** (`/bingo archive`): a bingo can be archived from 10 days after it ends, which leaves time for the last polls, claims, disputes and payouts. Archiving asks you to confirm and cannot be undone. An archived bingo leaves `/bingo list`, autocomplete and every command that takes a bingo name, and its name can be used again. Nothing is deleted: `/bingo list status:Archived` still shows it.\n\
-             **Extending** (`/bingo extend`): pushes the end of an upcoming or running bingo out to a later day, at reset (00:00 UTC) like `/bingo create`. Drops keep counting until the new end. A bingo that has ended cannot be extended, because drops after its end were never read."
+            "Commands being tried out on this server before every server gets them. `/beta bingo archive` will become `/bingo archive`, and so on. All are for bingo admins.\n\n\
+             **Archiving** (`/beta bingo archive`): a bingo can be archived from 10 days after it ends, which leaves time for the last polls, claims, disputes and payouts. Archiving asks you to confirm and cannot be undone. An archived bingo leaves `/bingo list`, autocomplete and every command that takes a bingo name, and its name can be used again. Nothing is deleted: `/bingo list status:Archived` still shows it.\n\
+             **Extending** (`/beta bingo extend`): pushes the end of an upcoming or running bingo out to a later day, at reset (00:00 UTC) like `/bingo create`. Drops keep counting until the new end. A bingo that has ended cannot be extended, because drops after its end were never read.\n\
+             **Manual drops** (`/beta drop add` and `/beta drop remove`): add drops the Adventurer's Log missed, or remove ones matched by mistake. Both ask you to confirm. An added drop must fall while the player's drops count. A removed drop stops counting, stays stored, and is never recorded again by the bot. `/bingo drops` marks added drops with the admin who added them.\n\
+             **Resizing** (`/beta board resize`): changes the board's rows and columns. Like every change to a board's contents, it is only allowed before the bingo starts and while nobody has signed up, and a smaller board is refused while tiles sit outside it."
+        }
+        "payout" => {
+            "How a bingo's prize pool is paid out. The **pot** is the entry fees of everyone signed up plus every donation. An admin picks one style before the bingo starts with `/payout style`:\n\
+             • **Winner take all**: the winning team takes the pot, split evenly between its players.\n\
+             • **Top 3**: 1st takes 50%, 2nd 30% and 3rd 20%, each split between the team's players.\n\
+             • **Lottery**: a ticket per completed tile, a bonus ticket per completed row and column, and 5 for a blackout. An hour after the end, `/payout draw` draws the set number of winners, who split the pot evenly. Whole teams can be drawn, or each player on their own holding their team's tickets.\n\
+             • **Item payout**: prizes such as an Aurora dye for each player, set per place with `/payout prize`.\n\n\
+             Tied teams share the places they cover. Amounts round down to whole gp. `/payout estimate` shows anyone what they would win, and admins see the current payouts with `/payout standings`."
         }
         _ => "",
     }

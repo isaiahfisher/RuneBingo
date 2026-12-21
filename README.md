@@ -59,7 +59,7 @@ How dates work:
 
 The reply shows the start and end as Discord timestamps, which each reader sees in their own timezone. Midnight UTC is the evening of the previous day in the Americas, so a bingo starting on "Dec 3" can display as Dec 2.
 
-The board size cannot be changed after creation, and bingos cannot be deleted from Discord. An end date can be moved later with `/bingo extend`, and an ended bingo can be put away with `/bingo archive` (both in testing). Boards need not be square, and no maximum size is enforced.
+The board size can be changed with `/board resize` (in testing) until the bingo starts or anyone signs up, and bingos cannot be deleted from Discord. An end date can be moved later with `/bingo extend`, and an ended bingo can be put away with `/bingo archive` (both in testing). Boards need not be square, and no maximum size is enforced.
 
 Fees are amounts of gold pieces. Write them in full (`5000000` or `5,000,000`) or with the usual suffixes, in either case: `K` for thousand, `M` for million and `B` for billion. Examples: `500k`, `50M`, `1.5m`, `2b`. A decimal point is only accepted with a suffix, and the result must be a whole number of gp, so `1.5k` is 1,500 but `1.2345k` is refused. Fees cannot be negative. The bot only records who has paid. It does not handle any gold itself.
 
@@ -206,7 +206,7 @@ What restoring does:
 
 ### `/bingo extend` (in testing)
 
-Pushes a bingo's end out to a later day. **Bingo admin** only. While in testing it is `/beta extend` on the development server.
+Pushes a bingo's end out to a later day. **Bingo admin** only. While in testing it is `/beta bingo extend` on the development server.
 
 | Option | Meaning |
 | --- | --- |
@@ -223,7 +223,7 @@ The new end is posted in the channel, so players see it. Mistakes, such as a dat
 
 ### `/bingo archive` (in testing)
 
-Archives a bingo that has ended. **Bingo admin** only. While in testing it is `/beta archive` on the development server.
+Archives a bingo that has ended. **Bingo admin** only. While in testing it is `/beta bingo archive` on the development server.
 
 | Option | Meaning |
 | --- | --- |
@@ -251,7 +251,7 @@ Posts the teams of a bingo in rank order in the channel. Each line gives the ran
 
 ### `/bingo drops`
 
-Lists the drops recorded in a bingo, newest first, ten to a page. Each line gives when the drop happened, the item, the player, and which cells it counted for. It can also say **no tile** (it fits none), **not on a team** (the player has no team, so it scores for nobody) or **banked** (it fits more than one tile and is waiting for `/drop claim`). The reply is private.
+Lists the drops recorded in a bingo, newest first, ten to a page. Each line gives when the drop happened, the item, the player, and which cells it counted for. It can also say **no tile** (it fits none), **not on a team** (the player has no team, so it scores for nobody) or **banked** (it fits more than one tile and is waiting for `/drop claim`). A drop an admin added with `/drop add` ends with **added by** and the admin, and drops removed with `/drop remove` are not listed. The reply is private.
 
 | Option | Meaning |
 | --- | --- |
@@ -309,6 +309,42 @@ The bot also claims drops by itself:
 - After every poll that records drops, a banked drop that can still move its team forward on **only one** of its tiles is claimed for that tile. A tile that is already done, or a different-items tile that already has that item, does not count as moving forward.
 - When the bingo ends, once every player has had their final poll (or 20 minutes after the end, whichever comes first), every drop still banked is claimed: first for a tile it would finish, otherwise for the unfinished tile closest to done. Claiming by hand closes at that point.
 
+### `/drop add` (in testing)
+
+Records drops for a player by hand, for drops the Adventurer's Log missed. **Bingo admin** only, and the reply is private. While in testing it is `/beta drop add` on the development server.
+
+The Adventurer's Log only lists some drops, and a hidden profile or an outage can miss others. A drop added by hand counts exactly like one the bot found, for the team the player is on.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+| `player` | The Discord user who got the drop. They must have joined the bingo. |
+| `item` | The item. Suggestions appear as you type. |
+| `count` | Optional. How many of the item, 1 to 1000. Default 1. |
+| `when` | Optional. When it dropped, as `YYYY-MM-DD HH:MM` in UTC, such as `2026-12-05 18:30`. Default now. |
+
+The rules:
+
+- The time cannot be in the future, and it must fall while the player's drops count: from when they joined (or the bingo started, if later) to the end of the bingo, or their removal if that came first. A drop outside that period would never score, so it is refused.
+- The bot shows which cells the drop fits, or warns that it fits none, and asks you to confirm. Cancelling, or two minutes without an answer, adds nothing.
+- `/bingo drops` marks each drop added this way with the admin who added it.
+
+### `/drop remove` (in testing)
+
+Removes a player's recorded drops, such as a drop matched to the wrong item or added by mistake. **Bingo admin** only, and the reply is private. While in testing it is `/beta drop remove` on the development server.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+| `player` | The Discord user whose drops to remove. |
+| `item` | Optional. Only list drops of this item. |
+
+The bot lists the player's 25 most recent drops (or only those of `item`) in a menu, each with its time and whether the bot found it or an admin added it. Pick one or more, then confirm.
+
+What removing does:
+
+- The drops stop counting straight away, for tiles, points and claims.
+- They stay stored, so nothing is lost, and the bot will not record the same drop again from the Adventurer's Log.
 ### `/payment`
 
 Tracks who has paid the entry fee, and records donations. These commands only record payments, and an unpaid player's drops still count. **Bingo admin** only, and every reply is private.
@@ -376,6 +412,54 @@ Lists a bingo's players, ten to a page, with each player's mention, RuneScape na
 
 Use the Previous and Next buttons to change pages. Only the person who ran the command can press them, and they stop working after 5 idle minutes.
 
+### `/payout` (in testing)
+
+Sets how a bingo's prize pool is paid out, and shows what it pays. While in testing it is registered only on the development server. `/payout estimate` is open to everyone; the other commands are **Bingo admin** only. Every reply is private except the lottery draw.
+
+The **pot** is the entry fees of everyone signed up plus every donation. Each bingo has at most one payout style:
+
+| Style | How it pays |
+| --- | --- |
+| **Winner take all** | The winning team takes the whole pot, split evenly between its players. |
+| **Top 3** | 1st place takes 50% of the pot, 2nd 30% and 3rd 20%, each split evenly between the team's players. |
+| **Lottery** | Teams earn tickets: 1 per completed tile, 1 more per completed row and per completed column, and 5 for a blackout, whatever scoring rulesets the bingo uses. After the bingo, a set number of winners is drawn at random, weighted by tickets, and they split the pot evenly. Whole teams can be drawn (a team's share is split between its players), or each player on their own, holding as many tickets as their team earned. Nobody is drawn twice, and entries without tickets cannot win. |
+| **Item payout** | Prizes such as cosmetics for each place, for example an Aurora dye for each player on the winning team. |
+
+Teams are placed as on the leaderboard: by points, then by who reached their score first. Teams still tied share the places they cover, so two teams tied for 1st under Top 3 each take 40%. Amounts round down to whole gp, and any gold that cannot be split evenly is shown as left over. A team's players are its active players; removed players do not share.
+
+#### `/payout style`
+
+Sets the payout style. **Bingo admin** only. The style locks when the bingo starts.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `style` | Winner take all, Top 3, Lottery, Item payout, or None to remove it. |
+| `winners` | Lottery only. How many winners are drawn, 1 to 25. Default 1. |
+| `draw` | Lottery only. **Whole teams** (the default) or **Each player**. |
+
+#### `/payout prize` and `/payout prize_remove`
+
+Set or remove the item prize for a place, for bingos using Item payout. **Bingo admin** only. Prizes can change until the bingo ends.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. |
+| `place` | The place, 1 to 25. |
+| `prize` | `/payout prize` only. The prize, up to 200 characters, such as `Aurora dye`. |
+| `per_player` | `/payout prize` only. Whether each player on the team gets one. Default yes; set no for one prize the team shares. |
+
+#### `/payout estimate`
+
+Shows what you would win if your team won. Anyone can use it. Gold is split between the players on your team now, or the bingo's team size if you are on no team (only team amounts are shown if there is no limit either). For a lottery it shows your tickets so far, their share of all tickets, and what a draw pays. The pot grows as players join, so the amounts can change.
+
+#### `/payout standings`
+
+Shows what each team would be paid if the bingo ended now. **Bingo admin** only. Gold styles list each paid team with its place, share, amount and amount per player. A lottery lists each team's tickets and chance, or the winners once drawn. Item payout lists each prize and the teams in that place.
+
+#### `/payout draw`
+
+Draws the lottery. **Bingo admin** only. It is allowed from an hour after the bingo ends, so the last drops and automatic claims are in, and asks you to confirm. Winners are picked with the operating system's secure random generator. The draw is stored and can never be redone, and the winners and their amounts are posted in the channel.
 ### `/team`
 
 Teams within a bingo. Each team belongs to one bingo, and a player is on at most one team per bingo. A bingo can have a team size, which is the most active players any of its teams may hold. It is the same for every team in that bingo, and by default there is no limit. Team names are unique within a bingo, ignoring upper and lower case, and the same name can be used in different bingos. `/team list` is open to everyone, and the other subcommands are **Bingo admin** only. Every reply is private, and these commands work on a bingo that has ended too.
@@ -452,7 +536,13 @@ Shows a bingo's teams alphabetically, five to a page, with each team's members. 
 
 ### `/board`
 
-The board of a bingo: a grid of tiles, each asking the team to collect a number of drops of one item, or from an item set. Every completed tile is worth 1 point; see [Scoring](#scoring). `/board show`, `/board status` and `/board export` are open to everyone, and `/board create` and `/board edit` are **Bingo admin** only. Tiles are made from the items and item sets the bot already stores, so build sets with `/itemset build` first. Changing a board never affects drops already recorded, and it works on a bingo that has ended too.
+The board of a bingo: a grid of tiles, each asking the team to collect a number of drops of one item, or from an item set. Every completed tile is worth 1 point; see [Scoring](#scoring). `/board show`, `/board status` and `/board export` are open to everyone, and `/board create` and `/board edit` are **Bingo admin** only. Tiles are made from the items and item sets the bot already stores, so build sets with `/itemset build` first. Changing a board never affects drops already recorded.
+
+#### When a board can change
+
+A board's **contents** are its size and each tile's cell, drop, count and counting mode. They can only change **before the bingo starts and while nobody has signed up**, so nobody joins one board and plays another. Players an admin removed do not count as signed up. Once either happens, `/board create`, `/board edit`, `/board resize` and `/tile set` are refused, and `/tile edit` only accepts `label` and `detail`.
+
+How the board looks can always change: tile labels and details with `/tile edit`, pictures with `/tile art`, and the theme with `/theme use`.
 
 #### `/board create` and `/board edit`
 
@@ -574,9 +664,26 @@ Sends a bingo's board as a `.json` file in the [board JSON format](#board-json-f
 | Option | Meaning |
 | --- | --- |
 | `bingo` | The bingo. |
+
+#### `/board resize` (in testing)
+
+Changes the number of rows and columns of a board. **Bingo admin** only, and the reply is private. While in testing it is `/beta board resize` on the development server.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+| `rows` | The new number of rows, 1 to 100. |
+| `columns` | The new number of columns, 1 to 100. |
+
+The rules:
+
+- Only allowed before the bingo starts and while nobody has signed up; see [When a board can change](#when-a-board-can-change).
+- A smaller board is refused while tiles sit in the rows or columns it would lose. The reply lists their cells, so you can move or replace them first.
+- A bigger board adds empty cells. Existing tiles keep their cells.
+
 ### `/tile set`
 
-Fills one cell of a board in a single command, for admins who know what they want. **Bingo admin** only, and the reply is private. Whatever the cell held before is replaced, and options you leave out take their defaults. Art chosen with `/tile art` stays if the cell keeps the same item or set, and goes back to the default icons if the drop changes. Use `/tile edit` to change some values and keep the rest.
+Fills one cell of a board in a single command, for admins who know what they want. **Bingo admin** only, and the reply is private. Whatever the cell held before is replaced, and options you leave out take their defaults. Art chosen with `/tile art` stays if the cell keeps the same item or set, and goes back to the default icons if the drop changes. Use `/tile edit` to change some values and keep the rest. Only allowed before the bingo starts and while nobody has signed up; see [When a board can change](#when-a-board-can-change).
 
 | Option | Meaning |
 | --- | --- |
@@ -595,6 +702,8 @@ If the options match what the tile already has, nothing is changed and the reply
 Changes one tile of a board, or places a tile in an empty cell. **Bingo admin** only, and the reply is private. Row and column count from 1, starting at the top left, and are checked against the board size the bingo was created with.
 
 Only the options you give change. Everything else stays as it was. In an empty cell, give an `item` or an `item_set`, and the count starts at 1 unless you give it.
+
+Once the bingo starts or anyone signs up, only `label` and `detail` can change; see [When a board can change](#when-a-board-can-change).
 
 | Option | Meaning |
 | --- | --- |
@@ -784,7 +893,7 @@ Commands come in two lists in `src/commands/mod.rs`:
 - **Released** (`released()`): registered globally, on every server the bot is in. Discord can take up to an hour to show a change to global commands.
 - **In testing** (`in_testing()`): registered only on the server named by `DEV_GUILD_ID`, where they appear within seconds. `/help` lists them under their own heading on that server only. To release one, move it to `released()`.
 
-A new subcommand of a released group, such as `/bingo archive`, cannot be registered on one server only, because Discord gives each server one command per name. These are tried out under `/beta`, which is in testing: `/beta archive` is the future `/bingo archive`. To release one, move it from the `subcommands` list of `/beta` (`src/commands/beta.rs`) to that of its group. Its code does not change.
+A new subcommand of a released group, such as `/bingo archive`, cannot be registered on one server only, because Discord gives each server one command per name. These are tried out under `/beta`, which is in testing, in a nested group named after their real group: `/beta bingo archive` is the future `/bingo archive`. To release one, move it from that nested group's `subcommands` list in `src/commands/beta.rs` to its real group's list. Its code does not change.
 
 To get a server ID, turn on Developer Mode in Discord's advanced settings, then copy the ID from the server's menu. Without `DEV_GUILD_ID`, commands in testing are not registered anywhere. Set it in production too, to try commands in testing with the live bot on your own server.
 

@@ -35,8 +35,12 @@ impl DropFilter {
 /// One line per drop: when, what, who, and the cells it counted toward.
 ///
 /// A drop from a player on no team says so, a banked drop points to `/drop claim`, and one
-/// matching no tile says it counted for nothing.
+/// matching no tile says it counted for nothing. A drop an admin added by hand names them.
 pub fn drop_line(drop: &RecordedDrop, cells: Option<&[String]>, banked: bool) -> String {
+    let added = drop
+        .added_by
+        .map(|admin| format!(" · added by <@{admin}>"))
+        .unwrap_or_default();
     let counted = match (drop.team_id, cells) {
         (None, _) => "not on a team".to_string(),
         (Some(_), _) if banked => {
@@ -46,7 +50,7 @@ pub fn drop_line(drop: &RecordedDrop, cells: Option<&[String]>, banked: bool) ->
         (Some(_), _) => "no tile".to_string(),
     };
     format!(
-        "<t:{}:f> · **{}** · {} · {counted}",
+        "<t:{}:f> · **{}** · {} · {counted}{added}",
         drop.occurred_at.timestamp(),
         drop.item_name,
         drop.player
@@ -207,6 +211,7 @@ mod tests {
             item_id: id,
             item_name: item.to_string(),
             occurred_at: when.parse().unwrap(),
+            added_by: None,
         }
     }
 
@@ -282,5 +287,14 @@ mod tests {
         let drop = recorded(1, 5, Some(1), "A", "2026-12-18T10:00:00Z");
 
         assert!(drop_line(&drop, None, true).contains("claim it with `/drop claim`"));
+    }
+
+    #[test]
+    fn a_drop_added_by_hand_names_the_admin() {
+        let mut drop = recorded(1, 5, Some(1), "A", "2026-12-18T10:00:00Z");
+        assert!(!drop_line(&drop, None, false).contains("added by"));
+
+        drop.added_by = Some(99);
+        assert!(drop_line(&drop, None, false).ends_with("· no tile · added by <@99>"));
     }
 }

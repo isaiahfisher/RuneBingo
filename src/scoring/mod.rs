@@ -47,7 +47,8 @@ pub struct TeamInfo {
 /// A recorded drop, with who got it and which team they are on now.
 ///
 /// `team_id` is the player's current team, so a player moved between teams takes their drops with
-/// them. A player on no team scores for nobody.
+/// them. A player on no team scores for nobody. `added_by` is the admin who added the drop by
+/// hand, or `None` when the poller found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedDrop {
     pub id: i64,
@@ -57,6 +58,7 @@ pub struct RecordedDrop {
     pub item_id: i64,
     pub item_name: String,
     pub occurred_at: DateTime<Utc>,
+    pub added_by: Option<i64>,
 }
 
 /// Everything scoring needs about one bingo, loaded in one go.

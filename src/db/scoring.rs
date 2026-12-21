@@ -18,13 +18,15 @@ struct DropRow {
     item_id: i64,
     item_name: String,
     occurred_at: DateTime<Utc>,
+    added_by: Option<i64>,
 }
 
 /// Loads everything needed to score a bingo: its board with the items each tile counts, its teams
 /// by name, every recorded drop of its players oldest first, its rulesets and its claims.
 ///
 /// Drops of removed players are included, because drops recorded before a removal still count.
-/// A player with no linked name is shown by their Discord mention.
+/// Drops an admin removed are left out. A player with no linked name is shown by their Discord
+/// mention.
 ///
 /// # Errors
 /// Returns an error if a query fails or a stored tile has no single target.
@@ -54,11 +56,11 @@ pub async fn load(pool: &PgPool, bingo: &Bingo) -> Result<ScoringInput> {
 
     let drops = sqlx::query_as::<_, DropRow>(
         "SELECT d.id, d.participant_id, p.discord_id, p.runescape_name, p.team_id,
-                d.item_id, i.name AS item_name, d.occurred_at
+                d.item_id, i.name AS item_name, d.occurred_at, d.added_by
          FROM pvm_bingo.player_drops d
          JOIN pvm_bingo.bingo_participants p ON p.id = d.participant_id
          JOIN pvm_bingo.items i ON i.id = d.item_id
-         WHERE p.bingo_id = $1
+         WHERE p.bingo_id = $1 AND d.removed_at IS NULL
          ORDER BY d.occurred_at, d.id",
     )
     .bind(bingo.id)
@@ -94,6 +96,7 @@ pub async fn load(pool: &PgPool, bingo: &Bingo) -> Result<ScoringInput> {
                 item_id: row.item_id,
                 item_name: row.item_name,
                 occurred_at: row.occurred_at,
+                added_by: row.added_by,
             })
             .collect(),
         rulesets: rulesets::list(pool, bingo.id).await?,

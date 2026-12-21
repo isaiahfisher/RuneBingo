@@ -8,6 +8,7 @@ pub mod drops;
 pub mod item_sets;
 pub mod items;
 pub mod participants;
+pub mod payouts;
 pub mod relinks;
 pub mod rulesets;
 pub mod scoring;
