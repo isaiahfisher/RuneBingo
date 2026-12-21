@@ -205,12 +205,17 @@ async fn autocomplete_tile(ctx: Context<'_>, partial: &str) -> CreateAutocomplet
     CreateAutocompleteResponse::new().set_choices(choices)
 }
 
-/// Work with your recorded drops.
+/// Work with recorded drops: claim yours, or add and remove them by hand as an admin.
 #[poise::command(
     slash_command,
     guild_only,
     rename = "drop",
-    subcommands("claim", "group_help"),
+    subcommands(
+        "claim",
+        "crate::commands::drop_admin::add",
+        "crate::commands::drop_admin::remove",
+        "group_help"
+    ),
     subcommand_required
 )]
 pub async fn drop_command(_ctx: Context<'_>) -> Result<(), Error> {

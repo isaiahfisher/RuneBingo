@@ -59,7 +59,7 @@ How dates work:
 
 The reply shows the start and end as Discord timestamps, which each reader sees in their own timezone. Midnight UTC is the evening of the previous day in the Americas, so a bingo starting on "Dec 3" can display as Dec 2.
 
-The board size can be changed with `/board resize` (in testing) until the bingo starts or anyone signs up, and bingos cannot be deleted from Discord. An end date can be moved later with `/bingo extend`, and an ended bingo can be put away with `/bingo archive` (both in testing). Boards need not be square, and no maximum size is enforced.
+The board size can be changed with `/board resize` until the bingo starts or anyone signs up, and bingos cannot be deleted from Discord. An end date can be moved later with `/bingo extend`, and an ended bingo can be put away with `/bingo archive`. Boards need not be square, and no maximum size is enforced.
 
 Fees are amounts of gold pieces. Write them in full (`5000000` or `5,000,000`) or with the usual suffixes, in either case: `K` for thousand, `M` for million and `B` for billion. Examples: `500k`, `50M`, `1.5m`, `2b`. A decimal point is only accepted with a suffix, and the result must be a whole number of gp, so `1.5k` is 1,500 but `1.2345k` is refused. Fees cannot be negative. The bot only records who has paid. It does not handle any gold itself.
 
@@ -204,9 +204,9 @@ What restoring does:
 - Their RuneScape name stays linked. If someone else linked it while they were removed, it is unlinked from the restored player and the reply tells you they must run `/bingo link` again.
 - A player can be removed and restored any number of times. Restoring someone who is not removed changes nothing.
 
-### `/bingo extend` (in testing)
+### `/bingo extend`
 
-Pushes a bingo's end out to a later day. **Bingo admin** only. While in testing it is `/beta bingo extend` on the development server.
+Pushes a bingo's end out to a later day. **Bingo admin** only.
 
 | Option | Meaning |
 | --- | --- |
@@ -221,9 +221,9 @@ The rules:
 
 The new end is posted in the channel, so players see it. Mistakes, such as a date that is not later, are replied privately.
 
-### `/bingo archive` (in testing)
+### `/bingo archive`
 
-Archives a bingo that has ended. **Bingo admin** only. While in testing it is `/beta bingo archive` on the development server.
+Archives a bingo that has ended. **Bingo admin** only.
 
 | Option | Meaning |
 | --- | --- |
@@ -310,9 +310,9 @@ The bot also claims drops by itself:
 - After every poll that records drops, a banked drop that can still move its team forward on **only one** of its tiles is claimed for that tile. A tile that is already done, or a different-items tile that already has that item, does not count as moving forward.
 - When the bingo ends, once every player has had their final poll (or 20 minutes after the end, whichever comes first), every drop still banked is claimed: first for a tile it would finish, otherwise for the unfinished tile closest to done. Claiming by hand closes at that point.
 
-### `/drop add` (in testing)
+### `/drop add`
 
-Records drops for a player by hand, for drops the Adventurer's Log missed. **Bingo admin** only, and the reply is private. While in testing it is `/beta drop add` on the development server.
+Records drops for a player by hand, for drops the Adventurer's Log missed. **Bingo admin** only, and the reply is private.
 
 The Adventurer's Log only lists some drops, and a hidden profile or an outage can miss others. A drop added by hand counts exactly like one the bot found, for the team the player is on.
 
@@ -330,9 +330,9 @@ The rules:
 - The bot shows which cells the drop fits, or warns that it fits none, and asks you to confirm. Cancelling, or two minutes without an answer, adds nothing.
 - `/bingo drops` marks each drop added this way with the admin who added it.
 
-### `/drop remove` (in testing)
+### `/drop remove`
 
-Removes a player's recorded drops, such as a drop matched to the wrong item or added by mistake. **Bingo admin** only, and the reply is private. While in testing it is `/beta drop remove` on the development server.
+Removes a player's recorded drops, such as a drop matched to the wrong item or added by mistake. **Bingo admin** only, and the reply is private.
 
 | Option | Meaning |
 | --- | --- |
@@ -413,9 +413,9 @@ Lists a bingo's players, ten to a page, with each player's mention, RuneScape na
 
 Use the Previous and Next buttons to change pages. Only the person who ran the command can press them, and they stop working after 5 idle minutes.
 
-### `/payout` (in testing)
+### `/payout`
 
-Sets how a bingo's prize pool is paid out, and shows what it pays. While in testing it is registered only on the development server. `/payout estimate` is open to everyone; the other commands are **Bingo admin** only. Every reply is private except the lottery draw.
+Sets how a bingo's prize pool is paid out, and shows what it pays. `/payout estimate` is open to everyone; the other commands are **Bingo admin** only. Every reply is private except the lottery draw.
 
 The **pot** is the entry fees of everyone signed up plus every donation. Each bingo has at most one payout style:
 
@@ -666,9 +666,9 @@ Sends a bingo's board as a `.json` file in the [board JSON format](#board-json-f
 | --- | --- |
 | `bingo` | The bingo. |
 
-#### `/board resize` (in testing)
+#### `/board resize`
 
-Changes the number of rows and columns of a board. **Bingo admin** only, and the reply is private. While in testing it is `/beta board resize` on the development server.
+Changes the number of rows and columns of a board. **Bingo admin** only, and the reply is private.
 
 | Option | Meaning |
 | --- | --- |
@@ -894,7 +894,7 @@ Commands come in two lists in `src/commands/mod.rs`:
 - **Released** (`released()`): registered globally, on every server the bot is in. Discord can take up to an hour to show a change to global commands.
 - **In testing** (`in_testing()`): registered only on the server named by `DEV_GUILD_ID`, where they appear within seconds. `/help` lists them under their own heading on that server only. To release one, move it to `released()`.
 
-A new subcommand of a released group, such as `/bingo archive`, cannot be registered on one server only, because Discord gives each server one command per name. These are tried out under `/beta`, which is in testing, in a nested group named after their real group: `/beta bingo archive` is the future `/bingo archive`. To release one, move it from that nested group's `subcommands` list in `src/commands/beta.rs` to its real group's list. Its code does not change.
+A new subcommand of a released group, such as `/bingo archive`, cannot be registered on one server only, because Discord gives each server one command per name. These are tried out under a `/beta` group in testing (`src/commands/beta.rs`, created when needed and removed when empty), in a nested group named after their real group: `/beta bingo archive` was the future `/bingo archive`. To release one, move it from that nested group's `subcommands` list to its real group's list. Its code does not change.
 
 To get a server ID, turn on Developer Mode in Discord's advanced settings, then copy the ID from the server's menu. Without `DEV_GUILD_ID`, commands in testing are not registered anywhere. Set it in production too, to try commands in testing with the live bot on your own server.
 

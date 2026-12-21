@@ -29,12 +29,21 @@ use crate::state::{Context, Error};
 
 /// Build, edit, show and export the board of a bingo, and see how a team is doing on it.
 ///
-/// `show`, `status` and `export` are open to everyone. `create` and `edit` need Manage Server or a role
-/// named `bingo_admin`, each carrying its own check because the group also holds public commands.
+/// `show`, `status` and `export` are open to everyone. `create`, `edit` and `resize` need Manage
+/// Server or a role named `bingo_admin`, each carrying its own check because the group also holds
+/// public commands.
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("create", "edit", "show", "status", "export", "group_help"),
+    subcommands(
+        "create",
+        "edit",
+        "crate::commands::board::lock::resize",
+        "show",
+        "status",
+        "export",
+        "group_help"
+    ),
     subcommand_required
 )]
 pub async fn board(_ctx: Context<'_>) -> Result<(), Error> {

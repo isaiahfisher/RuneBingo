@@ -11,6 +11,7 @@ use crate::commands::bingo::create::create;
 use crate::commands::bingo::drops::drops;
 use crate::commands::bingo::info::info;
 use crate::commands::bingo::leaderboard::leaderboard;
+use crate::commands::bingo::lifecycle::{archive, extend};
 use crate::commands::bingo::list::list;
 use crate::commands::help::group_help;
 use crate::commands::relink::relink;
@@ -27,6 +28,8 @@ use crate::state::{Context, Error};
         "create",
         "list",
         "info",
+        "extend",
+        "archive",
         "join",
         "link",
         "remove",

@@ -1,5 +1,4 @@
 pub mod access;
-mod beta;
 mod bingo;
 mod board;
 mod claim;
@@ -45,6 +44,7 @@ fn released() -> Vec<poise::Command<Data, Error>> {
         help::help(),
         itemset::itemset(),
         payment::payment(),
+        payout::payout(),
         team::team(),
         theme::theme(),
         tile::tile(),
@@ -54,10 +54,11 @@ fn released() -> Vec<poise::Command<Data, Error>> {
 /// Commands being tried out before release, registered only on the development server named by
 /// `DEV_GUILD_ID`. Release one by moving it to [`released`].
 ///
-/// New subcommands of a released group are tried out under `/beta` and released by moving them
-/// into their group's `subcommands` list.
+/// New subcommands of a released group are tried out under a `/beta` group, kept in
+/// `commands/beta.rs` while it has any, and released by moving them into their group's
+/// `subcommands` list.
 fn in_testing() -> Vec<poise::Command<Data, Error>> {
-    vec![beta::beta(), payout::payout()]
+    vec![]
 }
 
 /// Every slash command the bot handles: the released ones, then those in testing, each marked

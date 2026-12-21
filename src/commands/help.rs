@@ -33,11 +33,13 @@ fn overview(group: &str) -> &'static str {
             "Everything about a bingo event itself: creating it, signing up, linking a RuneScape name, its details, the leaderboard and recorded drops, removing and restoring players, name change requests, and scoring rulesets.\n\n\
              **Running one:** an admin creates it with `/bingo create`, adds teams with `/team`, builds the board with `/board create`, and can switch on scoring rulesets with `/bingo ruleset add` before it starts.\n\
              **Taking part:** players run `/bingo join`, then `/bingo link` with their RuneScape name. Their Adventurer's Log must be visible (RuneMetrics Event Log turned on in game).\n\
-             **While it runs:** the bot reads every linked player's Adventurer's Log about every 15 minutes and records the drops that count. Follow along with `/board status` and `/bingo leaderboard`."
+             **While it runs:** the bot reads every linked player's Adventurer's Log about every 15 minutes and records the drops that count. Follow along with `/board status` and `/bingo leaderboard`. `/bingo extend` pushes the end out to a later day; a bingo that has ended cannot be extended, because drops after its end were never read.\n\
+             **Afterwards:** `/bingo archive` puts a bingo away from 10 days after it ends, which leaves time for the last polls, claims, disputes and payouts. It cannot be undone. An archived bingo leaves `/bingo list`, autocomplete and every command that takes a bingo name, and its name can be used again. Nothing is deleted: `/bingo list status:Archived` still shows it."
         }
         "board" => {
             "The board is a grid of tiles. Each tile asks a team to collect a number of drops of one item, or from an item set, either in total or as different items. Every completed tile is worth 1 point, plus any ruleset bonuses.\n\n\
-             Admins build the board with `/board create` (or carry on with `/board edit`), or fill single cells with `/tile`. Everyone can see the board as a picture with `/board show`, with item icons from the RuneScape Wiki and a badge giving each tile's count, and a team's progress with `/board status`, which marks done tiles in green and shows progress such as `37/100` on the rest."
+             Admins build the board with `/board create` (or carry on with `/board edit`), or fill single cells with `/tile`. Everyone can see the board as a picture with `/board show`, with item icons from the RuneScape Wiki and a badge giving each tile's count, and a team's progress with `/board status`, which marks done tiles in green and shows progress such as `37/100` on the rest.\n\n\
+             A board's contents (its tiles and size) can only change before the bingo starts and while nobody has signed up; labels, details, art and themes stay editable. `/board resize` changes the rows and columns, and a smaller board that would lose tiles lists them with a preview of the new board, then deletes them only if you confirm."
         }
         "tile" => {
             "Power-user commands for changing one cell of a board without opening the board editor. `/tile set` fills a cell in one go, replacing what was there. `/tile edit` changes only the options you give and keeps the rest. `/tile art` picks the pictures a tile shows: an uploaded image, wiki icons, or the defaults again. `/tile images` lists this server's uploads and `/tile delete_image` removes one. All are for bingo admins."
@@ -55,15 +57,8 @@ fn overview(group: &str) -> &'static str {
             "Item sets are shared lists of items that tiles can ask for, such as all of a boss's drops. The bot comes with a set for each boss from the RuneScape Wiki. Admins can build new sets, including a set made of part of another set, and everyone can browse them."
         }
         "drop" => {
-            "Only matters in bingos using the **Drop counted only once** ruleset. A drop that fits more than one tile is banked until it is claimed for one of them, and a claim can never be changed.\n\n\
-             The bot claims a banked drop by itself when only one of its tiles can still use it, and claims everything left once the bingo is over, preferring tiles the drop would finish."
-        }
-        "beta" => {
-            "Commands being tried out on this server before every server gets them. `/beta bingo archive` will become `/bingo archive`, and so on. All are for bingo admins.\n\n\
-             **Archiving** (`/beta bingo archive`): a bingo can be archived from 10 days after it ends, which leaves time for the last polls, claims, disputes and payouts. Archiving asks you to confirm and cannot be undone. An archived bingo leaves `/bingo list`, autocomplete and every command that takes a bingo name, and its name can be used again. Nothing is deleted: `/bingo list status:Archived` still shows it.\n\
-             **Extending** (`/beta bingo extend`): pushes the end of an upcoming or running bingo out to a later day, at reset (00:00 UTC) like `/bingo create`. Drops keep counting until the new end. A bingo that has ended cannot be extended, because drops after its end were never read.\n\
-             **Manual drops** (`/beta drop add` and `/beta drop remove`): add drops the Adventurer's Log missed, or remove ones matched by mistake. Both ask you to confirm. An added drop must fall while the player's drops count. A removed drop stops counting, stays stored, and is never recorded again by the bot. `/bingo drops` marks added drops with the admin who added them.\n\
-             **Resizing** (`/beta board resize`): changes the board's rows and columns. Like every change to a board's contents, it is only allowed before the bingo starts and while nobody has signed up, and a smaller board that would lose tiles lists them with a preview of the new board, then deletes them only if you confirm."
+            "**Claiming** (`/drop claim`): only matters in bingos using the **Drop counted only once** ruleset. A drop that fits more than one tile is banked until it is claimed for one of them, and a claim can never be changed. The bot claims a banked drop by itself when only one of its tiles can still use it, and claims everything left once the bingo is over, preferring tiles the drop would finish.\n\n\
+             **Manual drops** (`/drop add` and `/drop remove`, admins): add drops the Adventurer's Log missed, or remove ones matched by mistake. Both ask you to confirm. An added drop must fall while the player's drops count. A removed drop stops counting, stays stored, and is never recorded again by the bot. `/bingo drops` marks added drops with the admin who added them."
         }
         "payout" => {
             "How a bingo's prize pool is paid out. The **pot** is the entry fees of everyone signed up plus every donation. An admin picks one style before the bingo starts with `/payout style`:\n\
@@ -88,8 +83,9 @@ const GUIDE: [&str; 4] = [
      3. `/itemset build` or `/itemset subset` makes any item sets the board needs that the bot does not have yet.\n\
      4. `/board create` builds the board cell by cell, or all at once from JSON (`/help topic:Board JSON format`), and `/tile set` fills single cells.\n\
      5. `/bingo ruleset add` switches on bonuses or the one-tile-per-drop rule. Rulesets lock when the bingo starts.\n\
-     6. `/payment verify` marks entry fees as paid. `/bingo info` shows how the setup is going.\n\
-     7. While it runs, `/bingo relink list` shows name change requests, and `/bingo remove` takes a player out.",
+     6. `/payout style` picks how the prize pool is paid out, and `/payment verify` marks entry fees as paid. `/bingo info` shows how the setup is going.\n\
+     7. While it runs, `/bingo relink list` shows name change requests, `/bingo remove` takes a player out, and `/drop add` records a drop the Adventurer's Log missed.\n\
+     8. Afterwards, `/payout standings` shows who is owed what, and `/bingo archive` puts the bingo away once 10 days have passed.",
     "**Taking part (players)**\n\
      1. `/bingo join` signs you up.\n\
      2. `/bingo link` sets your RuneScape name. In game, turn on Settings > Gameplay > Chat & Social > RuneMetrics Event Log so the bot can see your drops.\n\
@@ -528,12 +524,16 @@ mod tests {
 
     #[test]
     fn the_guide_lists_commands_in_testing_only_where_they_are_shown() {
-        let commands = crate::commands::all();
-        assert!(commands.iter().any(crate::commands::is_testing));
+        let mut commands = crate::commands::all();
+        let payout = commands
+            .iter_mut()
+            .find(|command| command.name == "payout")
+            .unwrap();
+        payout.category = Some(crate::commands::TESTING.into());
 
         let everywhere = guide_pages(&commands, false);
         let list = everywhere.last().unwrap();
-        assert!(!list.contains("`/beta`:"));
+        assert!(!list.contains("`/payout`:"));
         assert!(!list.contains("In testing"));
         assert!(list.contains("`/bingo`:"));
 
@@ -543,7 +543,28 @@ mod tests {
             .split_once("**In testing (this server only)**")
             .unwrap();
         assert!(released.contains("`/bingo`:"));
-        assert!(!released.contains("`/beta`:"));
-        assert!(testing.contains("`/beta`:"));
+        assert!(!released.contains("`/payout`:"));
+        assert!(testing.contains("`/payout`:"));
+    }
+
+    #[test]
+    fn released_commands_include_the_former_beta_subcommands() {
+        let all = crate::commands::all();
+        assert!(!all.iter().any(crate::commands::is_testing));
+        let paths: Vec<String> = all
+            .iter()
+            .flat_map(|command| entries(command, &format!("/{}", command.name), false))
+            .map(|entry| entry.path)
+            .collect();
+        for path in [
+            "/bingo archive",
+            "/bingo extend",
+            "/board resize",
+            "/drop add",
+            "/drop remove",
+            "/payout style",
+        ] {
+            assert!(paths.iter().any(|found| found == path), "{path} missing");
+        }
     }
 }
