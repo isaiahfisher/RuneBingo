@@ -1,15 +1,10 @@
-use std::time::Duration;
-
 use poise::serenity_prelude as serenity;
-use serenity::{
-    ButtonStyle, ComponentInteractionCollector, CreateActionRow, CreateButton,
-    CreateInteractionResponse, CreateInteractionResponseMessage,
-};
 
 use crate::commands::common::{
     author_id, autocomplete_bingo_name, find_bingo_or_reply, find_participant_or_reply, plural,
     reply_private,
 };
+use crate::commands::confirm::{Confirmation, confirm};
 use crate::commands::money::format_gp;
 use crate::db::bingos::Bingo;
 use crate::db::drops;
@@ -69,10 +64,6 @@ fn remove_message(
     text
 }
 
-const CONFIRM_ID: &str = "remove-confirm";
-const CANCEL_ID: &str = "remove-cancel";
-const CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
-
 /// The warning shown before drops are deleted, naming how many will go.
 fn confirm_text(who: &str, bingo_name: &str, drop_count: i64) -> String {
     format!(
@@ -107,71 +98,6 @@ fn restore_message(bingo: &Bingo, discord_id: i64, outcome: &RestoreOutcome) -> 
             text
         }
     }
-}
-
-/// Asks the admin to confirm deleting `drop_count` drops, and returns whether they agreed.
-///
-/// Edits the confirmation message to say what happened. Waiting for longer than two minutes
-/// counts as cancelling.
-async fn confirm_drop_deletion(
-    ctx: Context<'_>,
-    who: &str,
-    bingo_name: &str,
-    drop_count: i64,
-) -> Result<bool, Error> {
-    let buttons = || {
-        vec![CreateActionRow::Buttons(vec![
-            CreateButton::new(CONFIRM_ID)
-                .label("Delete and remove")
-                .style(ButtonStyle::Danger),
-            CreateButton::new(CANCEL_ID).label("Cancel"),
-        ])]
-    };
-    let handle = ctx
-        .send(
-            poise::CreateReply::default()
-                .content(confirm_text(who, bingo_name, drop_count))
-                .components(buttons())
-                .ephemeral(true),
-        )
-        .await?;
-    let message_id = handle.message().await?.id;
-
-    let press = ComponentInteractionCollector::new(ctx)
-        .message_id(message_id)
-        .author_id(ctx.author().id)
-        .timeout(CONFIRM_TIMEOUT)
-        .await;
-
-    let Some(press) = press else {
-        handle
-            .edit(
-                ctx,
-                poise::CreateReply::default()
-                    .content("Timed out. Nobody was removed and nothing was deleted.")
-                    .components(Vec::new()),
-            )
-            .await?;
-        return Ok(false);
-    };
-
-    let confirmed = press.data.custom_id == CONFIRM_ID;
-    let text = if confirmed {
-        "Removing and deleting drops..."
-    } else {
-        "Cancelled. Nobody was removed and nothing was deleted."
-    };
-    press
-        .create_response(
-            ctx,
-            CreateInteractionResponse::UpdateMessage(
-                CreateInteractionResponseMessage::new()
-                    .content(text)
-                    .components(Vec::new()),
-            ),
-        )
-        .await?;
-    Ok(confirmed)
 }
 
 /// Removes a player from a bingo.
@@ -209,7 +135,13 @@ pub async fn remove(
     let needs_confirmation = delete_drops && existing_drops > 0;
     if needs_confirmation {
         let who = format!("<@{}>", participant.discord_id);
-        if !confirm_drop_deletion(ctx, &who, &bingo.name, existing_drops).await? {
+        let confirmation = Confirmation {
+            prompt: confirm_text(&who, &bingo.name, existing_drops),
+            confirm_label: "Delete and remove",
+            working: "Removing and deleting drops...",
+            unchanged: "Nobody was removed and nothing was deleted.",
+        };
+        if !confirm(ctx, confirmation).await? {
             return Ok(());
         }
     }

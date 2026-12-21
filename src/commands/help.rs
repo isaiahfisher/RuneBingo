@@ -58,6 +58,11 @@ fn overview(group: &str) -> &'static str {
             "Only matters in bingos using the **Drop counted only once** ruleset. A drop that fits more than one tile is banked until it is claimed for one of them, and a claim can never be changed.\n\n\
              The bot claims a banked drop by itself when only one of its tiles can still use it, and claims everything left once the bingo is over, preferring tiles the drop would finish."
         }
+        "beta" => {
+            "Commands being tried out on this server before every server gets them. Each will move to the group named in brackets.\n\n\
+             **Archiving** (`/bingo archive`): a bingo can be archived from 10 days after it ends, which leaves time for the last polls, claims, disputes and payouts. Archiving asks you to confirm and cannot be undone. An archived bingo leaves `/bingo list`, autocomplete and every command that takes a bingo name, and its name can be used again. Nothing is deleted: `/bingo list status:Archived` still shows it.\n\
+             **Extending** (`/bingo extend`): pushes the end of an upcoming or running bingo out to a later day, at reset (00:00 UTC) like `/bingo create`. Drops keep counting until the new end. A bingo that has ended cannot be extended, because drops after its end were never read."
+        }
         _ => "",
     }
 }
@@ -214,24 +219,40 @@ pub fn group_pages(group: &poise::Command<Data, Error>) -> Vec<String> {
     pages
 }
 
+/// One line of the guide's command list: the command, what it does, and where to read more.
+fn command_line(command: &poise::Command<Data, Error>) -> String {
+    let more = if command.subcommands.is_empty() {
+        String::new()
+    } else {
+        format!(" · `/{} help`", command.name)
+    };
+    format!(
+        "\n`/{}`: {}{more}",
+        command.name,
+        command.description.clone().unwrap_or_default()
+    )
+}
+
 /// The pages of the top-level `/help`: the guide, then one line per command saying where to read
 /// more.
-pub fn guide_pages(commands: &[poise::Command<Data, Error>]) -> Vec<String> {
+///
+/// Commands in testing are only listed, under their own heading, when `show_testing` is set,
+/// which is on the development server where they are registered.
+pub fn guide_pages(commands: &[poise::Command<Data, Error>], show_testing: bool) -> Vec<String> {
+    let listed = || commands.iter().filter(|command| command.name != HELP_NAME);
     let mut list = String::from("**Commands**");
-    for command in commands
-        .iter()
-        .filter(|command| command.name != HELP_NAME && !crate::commands::is_testing(command))
-    {
-        let more = if command.subcommands.is_empty() {
-            String::new()
-        } else {
-            format!(" · `/{} help`", command.name)
-        };
-        list.push_str(&format!(
-            "\n`/{}`: {}{more}",
-            command.name,
-            command.description.clone().unwrap_or_default()
-        ));
+    for command in listed().filter(|command| !crate::commands::is_testing(command)) {
+        list.push_str(&command_line(command));
+    }
+    if show_testing {
+        let testing: String = listed()
+            .filter(|command| crate::commands::is_testing(command))
+            .map(command_line)
+            .collect();
+        if !testing.is_empty() {
+            list.push_str("\n\n**In testing (this server only)**");
+            list.push_str(&testing);
+        }
     }
     let mut pages: Vec<String> = GUIDE.iter().map(|page| page.to_string()).collect();
     pages.push(list);
@@ -340,9 +361,10 @@ pub async fn group_help(ctx: Context<'_>) -> Result<(), Error> {
     show_pages(ctx, format!("Help · /{}", group.name), group_pages(group)).await
 }
 
-/// Shows the top-level guide.
+/// Shows the top-level guide, listing commands in testing only on the development server.
 async fn show_guide(ctx: Context<'_>) -> Result<(), Error> {
-    let pages = guide_pages(&ctx.framework().options().commands);
+    let show_testing = ctx.guild_id().is_some() && ctx.guild_id() == ctx.data().dev_guild_id;
+    let pages = guide_pages(&ctx.framework().options().commands, show_testing);
     show_pages(ctx, "RuneBingo help".to_string(), pages).await
 }
 
@@ -484,7 +506,7 @@ mod tests {
 
     #[test]
     fn the_guide_ends_with_every_command_and_where_to_read_more() {
-        let pages = guide_pages(&crate::commands::all());
+        let pages = guide_pages(&crate::commands::all(), false);
         let list = pages.last().unwrap();
 
         assert!(list.contains("`/bingo`"));
@@ -494,19 +516,23 @@ mod tests {
     }
 
     #[test]
-    fn the_guide_leaves_out_commands_in_testing() {
-        let mut commands = crate::commands::all();
-        assert!(!commands.iter().any(crate::commands::is_testing));
-        let ping = commands
-            .iter_mut()
-            .find(|command| command.name == "ping")
-            .unwrap();
-        ping.category = Some(crate::commands::TESTING.into());
+    fn the_guide_lists_commands_in_testing_only_where_they_are_shown() {
+        let commands = crate::commands::all();
+        assert!(commands.iter().any(crate::commands::is_testing));
 
-        let pages = guide_pages(&commands);
-        let list = pages.last().unwrap();
-
-        assert!(!list.contains("`/ping`:"));
+        let everywhere = guide_pages(&commands, false);
+        let list = everywhere.last().unwrap();
+        assert!(!list.contains("`/beta`:"));
+        assert!(!list.contains("In testing"));
         assert!(list.contains("`/bingo`:"));
+
+        let dev = guide_pages(&commands, true);
+        let list = dev.last().unwrap();
+        let (released, testing) = list
+            .split_once("**In testing (this server only)**")
+            .unwrap();
+        assert!(released.contains("`/bingo`:"));
+        assert!(!released.contains("`/beta`:"));
+        assert!(testing.contains("`/beta`:"));
     }
 }

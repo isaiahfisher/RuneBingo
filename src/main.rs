@@ -95,6 +95,7 @@ async fn main() -> Result<()> {
                     runescape,
                     renderer,
                     assets,
+                    dev_guild_id,
                 })
             })
         })

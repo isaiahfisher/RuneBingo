@@ -2,6 +2,7 @@ pub(crate) mod create;
 pub(crate) mod drops;
 pub(crate) mod info;
 pub(crate) mod leaderboard;
+pub(crate) mod lifecycle;
 pub(crate) mod list;
 pub(crate) mod new_bingo;
 pub(crate) mod summary;

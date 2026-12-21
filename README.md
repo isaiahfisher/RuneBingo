@@ -59,7 +59,7 @@ How dates work:
 
 The reply shows the start and end as Discord timestamps, which each reader sees in their own timezone. Midnight UTC is the evening of the previous day in the Americas, so a bingo starting on "Dec 3" can display as Dec 2.
 
-The board size cannot be changed after creation, and bingos cannot be edited or deleted from Discord. Boards need not be square, and no maximum size is enforced.
+The board size cannot be changed after creation, and bingos cannot be deleted from Discord. An end date can be moved later with `/bingo extend`, and an ended bingo can be put away with `/bingo archive` (both in testing). Boards need not be square, and no maximum size is enforced.
 
 Fees are amounts of gold pieces. Write them in full (`5000000` or `5,000,000`) or with the usual suffixes, in either case: `K` for thousand, `M` for million and `B` for billion. Examples: `500k`, `50M`, `1.5m`, `2b`. A decimal point is only accepted with a suffix, and the result must be a whole number of gp, so `1.5k` is 1,500 but `1.2345k` is refused. Fees cannot be negative. The bot only records who has paid. It does not handle any gold itself.
 
@@ -71,13 +71,14 @@ Lists this server's bingos, ten to a page. Anyone can use it, and the reply is p
 
 | Option | Meaning |
 | --- | --- |
-| `status` | Optional. Choose Running, Upcoming or Ended to show only those bingos. |
+| `status` | Optional. Choose Running, Upcoming or Ended to show only those bingos, or Archived to show archived ones. |
 
 Each line shows the bingo's name, its status, its start and end dates, and its board size as rows x columns, for example `3x5`.
 
 - **Running** means the current time is from the start up to, but not including, the end.
 - **Upcoming** means it has not started yet.
 - **Ended** means the end time has passed.
+- **Archived** bingos have been put away with `/bingo archive`. They only appear when you choose Archived.
 
 The order is running bingos first, then upcoming ones with the soonest first, then ended ones with the most recent first. Dates are Discord timestamps, so each reader sees them in their own timezone. Use the Previous and Next buttons to change pages. Only the person who ran the command can press them, and they stop working after 5 idle minutes.
 
@@ -202,6 +203,43 @@ What restoring does:
 - Drops recorded before the removal are kept, unless they were deleted when the player was removed. Their payment record is untouched.
 - Their RuneScape name stays linked. If someone else linked it while they were removed, it is unlinked from the restored player and the reply tells you they must run `/bingo link` again.
 - A player can be removed and restored any number of times. Restoring someone who is not removed changes nothing.
+
+### `/bingo extend` (in testing)
+
+Pushes a bingo's end out to a later day. **Bingo admin** only. While in testing it is `/beta extend` on the development server.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+| `end` | The new end day, as `YYYY-MM-DD`. Like `/bingo create`, it means 00:00 UTC, so the bingo ends at the start of that day. |
+
+The rules:
+
+- Only an upcoming or running bingo can be extended. Once a bingo has ended it cannot be, because drops made after the end were never read and the Adventurer's Log only keeps a player's last 20 entries.
+- The new end must be later than the current end. An end can only move later, never earlier.
+- Drops keep counting until the new end, and the day the bingo can be archived moves with it.
+
+The new end is posted in the channel, so players see it. Mistakes, such as a date that is not later, are replied privately.
+
+### `/bingo archive` (in testing)
+
+Archives a bingo that has ended. **Bingo admin** only. While in testing it is `/beta archive` on the development server.
+
+| Option | Meaning |
+| --- | --- |
+| `bingo` | The bingo. Suggestions appear as you type. |
+
+The rules:
+
+- A bingo can be archived from **10 days after it ends**, which leaves time for the last polls, claims, disputes and payouts. Before then the reply says when it becomes possible.
+- The bot asks you to confirm with a button. Cancelling, or two minutes without an answer, archives nothing.
+- Archiving cannot be undone.
+
+What archiving does:
+
+- The bingo leaves `/bingo list`, autocomplete, and every command that takes a bingo name.
+- Its name becomes free, so a new bingo can use it.
+- Nothing is deleted. Its board, drops, teams, payments and donations stay stored, and `/bingo list status:Archived` still lists it.
 
 ### `/bingo leaderboard`
 
@@ -744,9 +782,11 @@ You need Rust (a recent stable toolchain), Docker, and a Discord application wit
 Commands come in two lists in `src/commands/mod.rs`:
 
 - **Released** (`released()`): registered globally, on every server the bot is in. Discord can take up to an hour to show a change to global commands.
-- **In testing** (`in_testing()`): registered only on the server named by `DEV_GUILD_ID`, where they appear within seconds. They are left out of the `/help` command list. To release one, move it to `released()`.
+- **In testing** (`in_testing()`): registered only on the server named by `DEV_GUILD_ID`, where they appear within seconds. `/help` lists them under their own heading on that server only. To release one, move it to `released()`.
 
-To get a server ID, turn on Developer Mode in Discord's advanced settings, then copy the ID from the server's menu. Without `DEV_GUILD_ID`, commands in testing are not registered anywhere, so leave it blank in production.
+A new subcommand of a released group, such as `/bingo archive`, cannot be registered on one server only, because Discord gives each server one command per name. These are tried out under `/beta`, which is in testing: `/beta archive` is the future `/bingo archive`. To release one, move it from the `subcommands` list of `/beta` (`src/commands/beta.rs`) to that of its group. Its code does not change.
+
+To get a server ID, turn on Developer Mode in Discord's advanced settings, then copy the ID from the server's menu. Without `DEV_GUILD_ID`, commands in testing are not registered anywhere. Set it in production too, to try commands in testing with the live bot on your own server.
 
 The bot registers both lists every time it starts, and the token decides which Discord application they belong to. Starting a development copy with the production token re-registers that copy's released commands for everyone, so test unreleased work under `in_testing()` or with a separate application.
 

@@ -8,7 +8,7 @@ const MAX_NAME_CHARS: usize = 100;
 /// Parses a `YYYY-MM-DD` date as midnight UTC, which is RuneScape's daily reset.
 ///
 /// Bingos start and end at reset, so a date alone is enough to place them in time.
-fn reset_on(input: &str) -> Result<DateTime<Utc>, String> {
+pub(crate) fn reset_on(input: &str) -> Result<DateTime<Utc>, String> {
     let date = NaiveDate::parse_from_str(input.trim(), "%Y-%m-%d").map_err(|_| {
         format!(
             "`{}` is not a date. Use the form YYYY-MM-DD, like 2026-12-03.",

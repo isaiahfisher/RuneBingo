@@ -46,6 +46,7 @@ pub enum CreateOutcome {
 }
 
 /// Creates a bingo, unless the guild already has one with the same name (ignoring case).
+/// Archived bingos do not count, so their names can be used again.
 ///
 /// A name clash is an expected outcome, not an error, so callers can tell the user instead of
 /// reporting a failure.
@@ -58,7 +59,7 @@ pub async fn create(pool: &PgPool, new: &NewBingo) -> Result<CreateOutcome> {
              (name, guild_id, starts_at, ends_at, board_rows, board_columns, member_fee, guest_fee,
               team_size)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (guild_id, (LOWER(name))) DO NOTHING
+         ON CONFLICT (guild_id, (LOWER(name))) WHERE archived_at IS NULL DO NOTHING
          RETURNING id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
                    member_fee, guest_fee, team_size",
     )
@@ -127,8 +128,32 @@ impl Bingo {
     }
 }
 
+/// Which of a guild's bingos to list: the current ones, optionally of one status, or the
+/// archived ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listing {
+    Current(Option<Status>),
+    Archived,
+}
+
+impl Listing {
+    /// The status rank to filter by, or `None` for every status.
+    fn rank(self) -> Option<i32> {
+        match self {
+            Listing::Current(status) => status.map(Status::rank),
+            Listing::Archived => None,
+        }
+    }
+
+    /// Whether the listing holds archived bingos.
+    fn archived(self) -> bool {
+        self == Listing::Archived
+    }
+}
+
 /// Returns one page of a guild's bingos, running first, then upcoming (soonest first), then
-/// ended (most recent first). `status` limits the list to one kind.
+/// ended (most recent first). `listing` picks the current bingos, optionally of one status, or
+/// the archived ones, which have all ended and so come most recent first.
 ///
 /// `now` decides which bingos count as running, upcoming or ended, and is a parameter so the
 /// result is repeatable. Use [`count_for_guild`] with the same arguments for the page count.
@@ -138,7 +163,7 @@ impl Bingo {
 pub async fn list_for_guild(
     pool: &PgPool,
     guild_id: i64,
-    status: Option<Status>,
+    listing: Listing,
     now: DateTime<Utc>,
     limit: i64,
     offset: i64,
@@ -149,7 +174,7 @@ pub async fn list_for_guild(
                     member_fee, guest_fee, team_size,
                     CASE WHEN $2 < starts_at THEN 1 WHEN $2 < ends_at THEN 0 ELSE 2 END AS rank
              FROM pvm_bingo.bingos
-             WHERE guild_id = $1
+             WHERE guild_id = $1 AND (archived_at IS NOT NULL) = $6
          )
          SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
                 member_fee, guest_fee, team_size
@@ -163,39 +188,43 @@ pub async fn list_for_guild(
     )
     .bind(guild_id)
     .bind(now)
-    .bind(status.map(Status::rank))
+    .bind(listing.rank())
     .bind(limit)
     .bind(offset)
+    .bind(listing.archived())
     .fetch_all(pool)
     .await
     .with_context(|| format!("failed to list the bingos of guild {guild_id}"))
 }
 
-/// Counts a guild's bingos, optionally only those with the given status at `now`.
+/// Counts the guild's bingos in a listing, with statuses taken at `now`.
 ///
 /// # Errors
 /// Returns an error if the query fails.
 pub async fn count_for_guild(
     pool: &PgPool,
     guild_id: i64,
-    status: Option<Status>,
+    listing: Listing,
     now: DateTime<Utc>,
 ) -> Result<i64> {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM pvm_bingo.bingos
          WHERE guild_id = $1
+           AND (archived_at IS NOT NULL) = $4
            AND ($3::int IS NULL
                 OR $3 = CASE WHEN $2 < starts_at THEN 1 WHEN $2 < ends_at THEN 0 ELSE 2 END)",
     )
     .bind(guild_id)
     .bind(now)
-    .bind(status.map(Status::rank))
+    .bind(listing.rank())
+    .bind(listing.archived())
     .fetch_one(pool)
     .await
     .with_context(|| format!("failed to count the bingos of guild {guild_id}"))
 }
 
-/// Finds a guild's bingo by name, ignoring case and surrounding space.
+/// Finds a guild's bingo by name, ignoring case and surrounding space. Archived bingos are not
+/// found, since their names may have been used again.
 ///
 /// # Errors
 /// Returns an error if the query fails.
@@ -204,7 +233,7 @@ pub async fn find_by_name(pool: &PgPool, guild_id: i64, name: &str) -> Result<Op
         "SELECT id, name, guild_id, starts_at, ends_at, board_rows, board_columns,
                 member_fee, guest_fee, team_size
          FROM pvm_bingo.bingos
-         WHERE guild_id = $1 AND LOWER(name) = LOWER($2)",
+         WHERE guild_id = $1 AND LOWER(name) = LOWER($2) AND archived_at IS NULL",
     )
     .bind(guild_id)
     .bind(name.trim())
@@ -248,7 +277,52 @@ pub async fn set_team_size(pool: &PgPool, bingo_id: i64, team_size: Option<i32>)
     Ok(())
 }
 
-/// Returns up to `limit` names of a guild's bingos that contain `search`, for autocomplete.
+/// Sets a new end time for a bingo that has not been archived, if it is later than the current
+/// one. Returns whether it changed.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn extend(pool: &PgPool, bingo_id: i64, ends_at: DateTime<Utc>) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE pvm_bingo.bingos SET ends_at = $2
+         WHERE id = $1 AND ends_at < $2 AND archived_at IS NULL",
+    )
+    .bind(bingo_id)
+    .bind(ends_at)
+    .execute(pool)
+    .await
+    .with_context(|| format!("failed to extend bingo {bingo_id}"))?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Archives a bingo, recording who did it and when, unless it is already archived. Returns
+/// whether it was archived now.
+///
+/// Everything attached to the bingo is kept. It only stops being found by name.
+///
+/// # Errors
+/// Returns an error if the query fails.
+pub async fn archive(
+    pool: &PgPool,
+    bingo_id: i64,
+    archived_by: i64,
+    archived_at: DateTime<Utc>,
+) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE pvm_bingo.bingos SET archived_at = $3, archived_by = $2
+         WHERE id = $1 AND archived_at IS NULL",
+    )
+    .bind(bingo_id)
+    .bind(archived_by)
+    .bind(archived_at)
+    .execute(pool)
+    .await
+    .with_context(|| format!("failed to archive bingo {bingo_id}"))?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Returns up to `limit` names of a guild's current bingos that contain `search`, for
+/// autocomplete. Archived bingos are left out.
 ///
 /// # Errors
 /// Returns an error if the query fails.
@@ -260,7 +334,7 @@ pub async fn names_matching(
 ) -> Result<Vec<String>> {
     sqlx::query_scalar(
         "SELECT name FROM pvm_bingo.bingos
-         WHERE guild_id = $1 AND name ILIKE $2
+         WHERE guild_id = $1 AND name ILIKE $2 AND archived_at IS NULL
          ORDER BY LOWER(name), id
          LIMIT $3",
     )
@@ -511,7 +585,9 @@ mod tests {
     async fn list_puts_running_first_then_upcoming_soonest_then_ended_newest(pool: PgPool) {
         seed_guild_bingos(&pool).await;
 
-        let listed = list_for_guild(&pool, 10, None, now(), 25, 0).await.unwrap();
+        let listed = list_for_guild(&pool, 10, Listing::Current(None), now(), 25, 0)
+            .await
+            .unwrap();
 
         assert_eq!(
             names(&listed),
@@ -529,16 +605,23 @@ mod tests {
     async fn list_only_includes_the_requested_guild(pool: PgPool) {
         seed_guild_bingos(&pool).await;
 
-        let other = list_for_guild(&pool, 11, None, now(), 25, 0).await.unwrap();
+        let other = list_for_guild(&pool, 11, Listing::Current(None), now(), 25, 0)
+            .await
+            .unwrap();
 
         assert_eq!(names(&other), ["Other guild"]);
         assert!(
-            list_for_guild(&pool, 99, None, now(), 25, 0)
+            list_for_guild(&pool, 99, Listing::Current(None), now(), 25, 0)
                 .await
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(count_for_guild(&pool, 99, None, now()).await.unwrap(), 0);
+        assert_eq!(
+            count_for_guild(&pool, 99, Listing::Current(None), now())
+                .await
+                .unwrap(),
+            0
+        );
     }
 
     #[sqlx::test]
@@ -550,25 +633,36 @@ mod tests {
             (Status::Upcoming, vec!["Upcoming near", "Upcoming far"]),
             (Status::Ended, vec!["Ended recent", "Ended old"]),
         ] {
-            let listed = list_for_guild(&pool, 10, Some(status), now(), 25, 0)
+            let listed = list_for_guild(&pool, 10, Listing::Current(Some(status)), now(), 25, 0)
                 .await
                 .unwrap();
             assert_eq!(names(&listed), expected);
-            let counted = count_for_guild(&pool, 10, Some(status), now())
+            let counted = count_for_guild(&pool, 10, Listing::Current(Some(status)), now())
                 .await
                 .unwrap();
             assert_eq!(counted, expected.len() as i64);
         }
-        assert_eq!(count_for_guild(&pool, 10, None, now()).await.unwrap(), 5);
+        assert_eq!(
+            count_for_guild(&pool, 10, Listing::Current(None), now())
+                .await
+                .unwrap(),
+            5
+        );
     }
 
     #[sqlx::test]
     async fn list_pages_keep_the_order(pool: PgPool) {
         seed_guild_bingos(&pool).await;
 
-        let first = list_for_guild(&pool, 10, None, now(), 2, 0).await.unwrap();
-        let second = list_for_guild(&pool, 10, None, now(), 2, 2).await.unwrap();
-        let third = list_for_guild(&pool, 10, None, now(), 2, 4).await.unwrap();
+        let first = list_for_guild(&pool, 10, Listing::Current(None), now(), 2, 0)
+            .await
+            .unwrap();
+        let second = list_for_guild(&pool, 10, Listing::Current(None), now(), 2, 2)
+            .await
+            .unwrap();
+        let third = list_for_guild(&pool, 10, Listing::Current(None), now(), 2, 4)
+            .await
+            .unwrap();
 
         assert_eq!(names(&first), ["Running", "Upcoming near"]);
         assert_eq!(names(&second), ["Upcoming far", "Ended recent"]);
@@ -594,12 +688,26 @@ mod tests {
         )
         .await;
 
-        let running = list_for_guild(&pool, 10, Some(Status::Running), now(), 25, 0)
-            .await
-            .unwrap();
-        let ended = list_for_guild(&pool, 10, Some(Status::Ended), now(), 25, 0)
-            .await
-            .unwrap();
+        let running = list_for_guild(
+            &pool,
+            10,
+            Listing::Current(Some(Status::Running)),
+            now(),
+            25,
+            0,
+        )
+        .await
+        .unwrap();
+        let ended = list_for_guild(
+            &pool,
+            10,
+            Listing::Current(Some(Status::Ended)),
+            now(),
+            25,
+            0,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(names(&running), ["Just started"]);
         assert_eq!(names(&ended), ["Just ended"]);
@@ -1002,5 +1110,80 @@ mod tests {
         };
 
         assert_eq!(bingo.team_size, Some(4));
+    }
+
+    #[sqlx::test]
+    async fn an_archived_bingo_leaves_lookups_and_lists_and_frees_its_name(pool: PgPool) {
+        let old = bingo_between(
+            &pool,
+            10,
+            "Winter",
+            "2026-11-01T00:00:00Z",
+            "2026-11-08T00:00:00Z",
+        )
+        .await;
+
+        assert!(archive(&pool, old.id, 99, now()).await.unwrap());
+        assert!(!archive(&pool, old.id, 99, now()).await.unwrap());
+
+        assert!(find_by_name(&pool, 10, "Winter").await.unwrap().is_none());
+        assert!(names_matching(&pool, 10, "", 25).await.unwrap().is_empty());
+        assert_eq!(
+            count_for_guild(&pool, 10, Listing::Current(None), now())
+                .await
+                .unwrap(),
+            0
+        );
+        let archived = list_for_guild(&pool, 10, Listing::Archived, now(), 25, 0)
+            .await
+            .unwrap();
+        assert_eq!(names(&archived), ["Winter"]);
+        assert_eq!(
+            count_for_guild(&pool, 10, Listing::Archived, now())
+                .await
+                .unwrap(),
+            1
+        );
+
+        let again = create(&pool, &new_bingo(10, "winter")).await.unwrap();
+        assert!(matches!(again, CreateOutcome::Created(_)));
+        assert_eq!(find_by_id(&pool, old.id).await.unwrap(), Some(old));
+    }
+
+    #[sqlx::test]
+    async fn extend_only_moves_the_end_later_and_never_for_an_archived_bingo(pool: PgPool) {
+        let bingo = bingo_between(
+            &pool,
+            10,
+            "Winter",
+            "2026-12-03T00:00:00Z",
+            "2027-01-03T00:00:00Z",
+        )
+        .await;
+
+        assert!(
+            !extend(&pool, bingo.id, at("2027-01-03T00:00:00Z"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !extend(&pool, bingo.id, at("2027-01-01T00:00:00Z"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            extend(&pool, bingo.id, at("2027-01-10T00:00:00Z"))
+                .await
+                .unwrap()
+        );
+        let moved = find_by_id(&pool, bingo.id).await.unwrap().unwrap();
+        assert_eq!(moved.ends_at, at("2027-01-10T00:00:00Z"));
+
+        archive(&pool, bingo.id, 99, now()).await.unwrap();
+        assert!(
+            !extend(&pool, bingo.id, at("2027-02-01T00:00:00Z"))
+                .await
+                .unwrap()
+        );
     }
 }
